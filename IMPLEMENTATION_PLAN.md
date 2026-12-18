@@ -286,7 +286,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T001 | Fix embedded frontend Git repository (user action) | Must | COMPLETED |
 | T002 | Repository hygiene: ignore rules and env example files | Must | COMPLETED |
 | T102 | Requirements summary document (documentation) | Should | COMPLETED |
-| T003 | Local MySQL databases and application user | Must | NOT STARTED |
+| T003 | Local MySQL databases and application user | Must | IN PROGRESS (awaiting user verification) |
 | T004 | Backend configuration baseline | Must | NOT STARTED |
 | T005 | Flyway setup with baseline migration | Must | NOT STARTED |
 | T006 | Frontend baseline shell and configuration | Must | NOT STARTED |
@@ -441,12 +441,20 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Files exist and the manual check passes.
 
 #### T003 — Local MySQL databases and application user
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T002
+- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual execution and verification ·
+  **Priority:** Must · **Depends on:** T002
 - **Objective:** Reproducible local DB setup: `tixrush_db`, `tixrush_test_db`, user `tixrush_app`.
 - **Scope:** `database/local/01_create_databases_and_user.sql` (idempotent: `CREATE DATABASE IF NOT EXISTS ...
   CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`, `CREATE USER IF NOT EXISTS 'tixrush_app'@'localhost'` with a
-  `CHANGE_ME` placeholder, `GRANT ALL PRIVILEGES` on the two schemas only). README section on running it with MySQL
+  `CHANGE_ME` placeholder, privileges on the two schemas only). README section on running it with MySQL
   Workbench or `mysql.exe`. No tables (Flyway owns tables).
+- **Implementation notes (2026-12-19):** Instead of `ALL PRIVILEGES`, the script grants an explicit schema-level list:
+  `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW` (enough for the app,
+  Flyway DDL and `TRUNCATE`-based test cleanup; no triggers/routines/events/`LOCK TABLES`/temporary tables). If a
+  later task needs another privilege, add a new numbered bootstrap script. `CREATE USER IF NOT EXISTS` does not change
+  an existing account's password — documented in `database/README.md` with the explicit `ALTER USER` remedy. The
+  script was **not** executed by Claude; `database/README.md` documents Workbench and `mysql.exe` methods,
+  verification and troubleshooting. Mark COMPLETED only after the user confirms the verification below.
 - **Acceptance criteria:** Script runs twice without error; app user cannot access other schemas; no real password
   committed.
 - **Automated verification:** Not applicable — run by you against your MySQL server.
@@ -454,7 +462,8 @@ exist at the time). The global definition of done (§7) applies to every task in
   1. Open MySQL Workbench as `root`, open the script, replace `CHANGE_ME` in the editor (do **not** save the file),
      execute.
   2. In PowerShell: `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p -e "SHOW DATABASES;"`
-     → after entering the password you see `tixrush_db` and `tixrush_test_db` (plus `information_schema`, `performance_schema`).
+     → after entering the password you see `tixrush_db` and `tixrush_test_db` (plus `information_schema`, `performance_schema`)
+     and no other databases. Optional: `... -e "SELECT COUNT(*) FROM mysql.user;"` must fail with `ERROR 1142`.
   3. Failure: `Access denied` = wrong password/user; `Can't connect` = `MySQL84` service not running
      (`Get-Service MySQL84`).
 - **Done when:** You confirm step 2 output.
@@ -1571,3 +1580,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 |---|---|
 | 2026-12-19 | Plan v1.0 created from repository inspection and SRS v1.0. |
 | 2026-12-19 | T001 marked COMPLETED (user-performed). T002 COMPLETED; scope wording refined so example files list only variables the code reads. Added documentation task **T102** (requirements summary, COMPLETED) and §5.4 Documentation. No other task scopes, dependencies or decisions changed. |
+| 2026-12-19 | T003 implemented (script + docs), status IN PROGRESS pending user verification. Scope wording changed from `GRANT ALL PRIVILEGES` to an explicit least-privilege list on the two schemas. No other tasks changed. |

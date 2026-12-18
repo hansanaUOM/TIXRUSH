@@ -158,7 +158,7 @@ TIXRUSH/
 │   ├── src/app/             App Router routes (currently the generated starter page)
 │   ├── public/
 │   └── package.json
-├── database/                Local database bootstrap scripts (see database/README.md; scripts planned in T003)
+├── database/                Local database bootstrap scripts (local/01_create_databases_and_user.sql; see database/README.md)
 ├── docs/                    SRS PDF, requirements summary (requirements-summary.md), engineering docs
 ├── CLAUDE.md                Instructions for the AI coding assistant used in this project
 ├── IMPLEMENTATION_PLAN.md   Roadmap, decisions, task status
@@ -191,9 +191,13 @@ Maven does not need to be installed. The project uses the included Maven wrapper
    Get-Service MySQL84
    ```
    If an older `MySQL80` service is also installed, keep it stopped. Both use port 3306.
-3. **Create the databases and the application user.** The intended names are database `tixrush_db`, test
-   database `tixrush_test_db` and user `tixrush_app`. A setup script is planned in task T003. Until it exists, create
-   them manually in MySQL Workbench.
+3. **Create the databases and the application user.** Run
+   [`database/local/01_create_databases_and_user.sql`](database/local/01_create_databases_and_user.sql) as `root`.
+   It creates `tixrush_db`, the test database `tixrush_test_db`, and the user `tixrush_app`, which can access only
+   those two databases. Follow [`database/README.md`](database/README.md) step by step: use MySQL Workbench or
+   `mysql.exe`, replace the `CHANGE_ME` password placeholder only in the editor, and never save the script with a
+   real password. The script is safe to run more than once. Note that it does not change the password of an
+   existing `tixrush_app` account.
 4. **Install frontend dependencies:**
    ```powershell
    cd frontend
