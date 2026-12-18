@@ -43,6 +43,9 @@ Inspected on 2026-12-19. No Git commands were run; Git facts were read from file
 | Toolchain | Node 22.19.0, npm 10.9.3. | — |
 | Other | `.github/modernize/` is a VS Code extension runtime folder that ignores itself (`*`). Not project code. | Leave alone. CI goes in `.github/workflows/`. |
 
+> **Updates since the snapshot above:** T001 completed by the user (2026-12-19) — `frontend/.git` removed and the frontend
+> re-added to the root repository. T002 added root/backend/frontend ignore rules and `.env.example` files.
+
 ### Differences between SRS v1.0 and current decisions
 
 | SRS says | Current decision | Reason |
@@ -206,6 +209,10 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
 | `BACKEND_API_BASE_URL` | frontend (server-only) | e.g. `http://localhost:8080/api/v1` | T006 |
 
+Example files: `backend/.env.example` and `frontend/.env.example` (committed, placeholders only). They list only
+variables the code actually reads; the task that introduces a variable adds it to the example file and this table's
+"Introduced" column then reflects reality.
+
 Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix (e.g. `tixrush.reservation.hold-duration`,
 `tixrush.reservation.max-quantity-per-request`, `tixrush.payment.timeout`, `tixrush.payment.max-attempts`,
 `tixrush.jobs.*.enabled`). Never use `NEXT_PUBLIC_` for secrets.
@@ -217,6 +224,15 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 - Concurrency tests: `ExecutorService` + `CountDownLatch` start gate; assert DB state with SQL afterwards. Hikari
   pool size in tests must be documented next to the results.
 - Frontend: Vitest + React Testing Library for components/utilities; Playwright for E2E (P10).
+
+### 5.4 Documentation
+- `docs/requirements-summary.md` — working reference of SRS v1.0 with original FR/NFR IDs, labelled [SRS] / [PLAN] /
+  [CHANGED]. Consult it per task (via §10 traceability); open the SRS PDF only when the summary is insufficient or
+  exact wording must be verified. The PDF stays authoritative for original requirements. When a plan decision changes
+  or supersedes an SRS item, update the summary's §14 table and change log.
+- `docs/` will also hold engineering docs created by tasks (`architecture.md`, `reservation-lifecycle.md`,
+  `waiting-room.md`, `security.md`, `decisions/`, `evidence/`).
+- `database/README.md` — explains bootstrap scripts vs Flyway migrations.
 
 ---
 
@@ -267,8 +283,9 @@ A task is COMPLETED only when **all** of the following hold:
 
 | Task | Title | Priority | Status |
 |---|---|---|---|
-| T001 | Fix embedded frontend Git repository (user action) | Must | NOT STARTED |
-| T002 | Repository hygiene: ignore rules and env example files | Must | NOT STARTED |
+| T001 | Fix embedded frontend Git repository (user action) | Must | COMPLETED |
+| T002 | Repository hygiene: ignore rules and env example files | Must | COMPLETED |
+| T102 | Requirements summary document (documentation) | Should | COMPLETED |
 | T003 | Local MySQL databases and application user | Must | NOT STARTED |
 | T004 | Backend configuration baseline | Must | NOT STARTED |
 | T005 | Flyway setup with baseline migration | Must | NOT STARTED |
@@ -380,7 +397,9 @@ exist at the time). The global definition of done (§7) applies to every task in
 ### P0 — Foundation and development tooling
 
 #### T001 — Fix embedded frontend Git repository (user action)
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** — · **Owner:** You (Claude must not run Git)
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** — · **Owner:** You (Claude must not run Git)
+- **Completion notes:** Reported complete by the user. Claude confirmed via the filesystem only that `frontend/.git` no
+  longer exists; the Git index state (`git ls-files frontend`) was verified by the user, not by Claude.
 - **Objective:** Make the root repository track the frontend source files instead of a gitlink to `frontend/.git`.
 - **Scope:** Delete `frontend/.git` (it only contains the generated "Initial commit from Create Next App"), remove the
   gitlink from the root index, re-add `frontend/` as normal files.
@@ -399,18 +418,26 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** You confirm the steps above; Claude then marks T001 COMPLETED on your instruction.
 
 #### T002 — Repository hygiene: ignore rules and env example files
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** —
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** —
 - **Objective:** Prevent secrets/build output from being committed and document required configuration.
 - **Scope:** Root `.gitignore` (OS/IDE files, `*.log`, `.env`, `.env.*` except `*.example`, load-test outputs
   folder); `backend/.gitignore` add `.env`; `frontend/.gitignore` add `!.env.example`; create `backend/.env.example`
-  (keys from §5.2 with placeholders, `DB_PASSWORD=` empty) and `frontend/.env.example`; short `database/README.md`
-  explaining the folder's purpose (bootstrap scripts, not migrations).
+  (keys currently read by the code, placeholders, `DB_PASSWORD=` empty) and `frontend/.env.example`; short
+  `database/README.md` explaining the folder's purpose (bootstrap scripts, not migrations).
+- **Completion notes:** Scope refined: example files contain only variables the code reads today
+  (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`; frontend has none yet, `BACKEND_API_BASE_URL` included commented-out for
+  T006). Later tasks add their own variables (§5.2). Backend does not yet load `backend/.env` (T004). Ignore rules
+  were checked with a small simulation of Git's matching rules (no Git commands); real confirmation is the manual
+  check below.
 - **Acceptance criteria:** Example files contain no real secrets; ignore rules cover `backend/.env` and
   `frontend/.env.local`; example files are not ignored.
 - **Automated verification:** Not applicable — configuration only (Claude must not run `git check-ignore`).
-- **Manual verification:** After T001, create `backend\.env` containing `DB_PASSWORD=test`, run `git status` and
-  confirm `.env` is **not** listed while `backend/.env.example` and `frontend/.env.example` **are**. Delete the dummy
-  file afterwards if you have not yet set a real password.
+- **Manual verification:** Create dummy files `backend\.env` and `frontend\.env.local` (e.g.
+  `Set-Content backend\.env 'DB_PASSWORD=dummy'; Set-Content frontend\.env.local 'X=1'`), then run
+  `git status --untracked-files=all` and `git check-ignore -v backend/.env frontend/.env.local backend/.env.example frontend/.env.example`.
+  Expected: the two dummy files are printed by `check-ignore` (ignored) and do **not** appear in `git status`; the two
+  `.env.example` files are **not** printed by `check-ignore` and **do** appear in `git status` as untracked. Delete the
+  dummy files afterwards (`Remove-Item backend\.env, frontend\.env.local`).
 - **Done when:** Files exist and the manual check passes.
 
 #### T003 — Local MySQL databases and application user
@@ -483,6 +510,18 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Automated verification:** `npm test`, `npm run lint`, `npm run typecheck`.
 - **Manual verification:** `cd frontend; npm test` → summary shows the test files passed.
 - **Done when:** Criteria met.
+
+#### T102 — Requirements summary document (documentation)
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Should · **Depends on:** —
+- **Objective:** Avoid re-reading the full SRS PDF for every task while keeping requirements traceable.
+- **Scope:** `docs/requirements-summary.md` (all FR-01–FR-33 and NFR-01–NFR-10 with original IDs, business rules,
+  lifecycle, security, acceptance scenarios, constraints, superseded items); `CLAUDE.md` key-documents table and
+  workflow updated; plan §5.4 added.
+- **Acceptance criteria:** All SRS requirement IDs present; [SRS]/[PLAN]/[CHANGED] distinguished; CLAUDE.md no
+  longer requires reading the whole PDF per task.
+- **Automated verification:** Not applicable — documentation (ID coverage checked with a text search).
+- **Manual verification:** Optional — skim `docs/requirements-summary.md` §4 against SRS §3 pages 4–5.
+- **Note:** Numbered T102 (after the last planned ID) to avoid renumbering existing tasks.
 
 ### P1 — Backend architecture and API foundation
 
@@ -1531,3 +1570,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | Date | Change |
 |---|---|
 | 2026-12-19 | Plan v1.0 created from repository inspection and SRS v1.0. |
+| 2026-12-19 | T001 marked COMPLETED (user-performed). T002 COMPLETED; scope wording refined so example files list only variables the code reads. Added documentation task **T102** (requirements summary, COMPLETED) and §5.4 Documentation. No other task scopes, dependencies or decisions changed. |

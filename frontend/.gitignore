@@ -32,6 +32,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# the example file holds placeholders only and is committed
+!.env.example
 
 # vercel
 .vercel

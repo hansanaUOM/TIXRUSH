@@ -1,0 +1,48 @@
+# Root ignore rules for the TixRush monorepo.
+# backend/.gitignore and frontend/.gitignore hold the tool-specific rules for each app;
+# the rules here apply to the whole repository.
+
+# --- Local environment files (may contain secrets) ---
+.env
+.env.*
+# Example files are committed on purpose (placeholders only, never real secrets)
+!.env.example
+!*.example
+
+# --- Private keys and certificates ---
+*.pem
+*.key
+*.p12
+*.pfx
+
+# --- Dependencies and build output (safety net; also covered per app) ---
+node_modules/
+target/
+.next/
+out/
+build/
+coverage/
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Load-test raw output (summarised reports go in docs/evidence/) ---
+load-tests/results/
+
+# --- IDE / editor files ---
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+
+# --- Claude Code personal settings (shared settings in .claude/settings.json may be committed) ---
+.claude/settings.local.json
+
+# --- Operating-system files ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+desktop.ini
+$RECYCLE.BIN/

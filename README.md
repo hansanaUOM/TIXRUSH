@@ -158,8 +158,8 @@ TIXRUSH/
 │   ├── src/app/             App Router routes (currently the generated starter page)
 │   ├── public/
 │   └── package.json
-├── database/                Local database bootstrap scripts (planned, task T003)
-├── docs/                    Software Requirements Specification and engineering docs
+├── database/                Local database bootstrap scripts (see database/README.md; scripts planned in T003)
+├── docs/                    SRS PDF, requirements summary (requirements-summary.md), engineering docs
 ├── CLAUDE.md                Instructions for the AI coding assistant used in this project
 ├── IMPLEMENTATION_PLAN.md   Roadmap, decisions, task status
 └── README.md
@@ -215,11 +215,17 @@ Backend variables currently read by `backend/src/main/resources/application.prop
 
 The backend listens on port `8080`.
 
+Example files with placeholders only are committed:
+
+- `backend/.env.example` lists the three variables above. Copy it to `backend/.env`, which Git ignores. **Note:** the
+  backend does not load `backend/.env` automatically yet; that comes with task T004. Until then, set the variables in
+  your PowerShell session as shown in [Running the backend](#running-the-backend).
+- `frontend/.env.example` is for `frontend/.env.local`, which Git ignores. The frontend reads no variables yet.
+
 More variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, test database settings,
-`PAYMENT_CALLBACK_SECRET` and `BACKEND_API_BASE_URL` for the frontend. They will be documented here, with
-`.env.example` files, as the corresponding tasks are completed. The full planned list is in
-`IMPLEMENTATION_PLAN.md` §5.2. Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the
-browser.
+`PAYMENT_CALLBACK_SECRET` and `BACKEND_API_BASE_URL` for the frontend. Each one will be added to the example files
+and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
+Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
 ## Database and migrations
 

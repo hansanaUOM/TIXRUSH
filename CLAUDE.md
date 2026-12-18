@@ -16,27 +16,35 @@ Note: the docs that file refers to are at `frontend/node_modules/next/dist/docs/
 from older training data (e.g. Middleware is now called **Proxy** / `proxy.ts`). Read the relevant bundled doc before
 writing Next.js code. Do not edit `frontend/AGENTS.md` by hand — `next dev` regenerates it.
 
-## Key documents (read before implementing)
+## Key documents
 
-| Document | Purpose |
-|---|---|
-| `IMPLEMENTATION_PLAN.md` | Task roadmap, task IDs, status, acceptance criteria, architectural decisions, open questions. **Authoritative for what to build next.** |
-| `docs/TixRush_Software_Requirements_Specification.pdf` | Requirements baseline (FR-xx / NFR-xx). Superseded by newer explicit decisions recorded in the plan (e.g. Next.js instead of Vite + React Router). |
-| `README.md` | Public setup/overview. Keep accurate. |
+| Document | Purpose | When to read |
+|---|---|---|
+| `IMPLEMENTATION_PLAN.md` | Task roadmap, task IDs, status, acceptance criteria, architectural decisions, open questions. **Authoritative for what to build next.** | Every task: the requested task, its dependencies, and the decisions/conventions it touches |
+| `docs/requirements-summary.md` | Condensed working reference of the SRS with original FR-xx/NFR-xx IDs, marking newer plan decisions and superseded items. | The sections relevant to the task |
+| `docs/TixRush_Software_Requirements_Specification.pdf` | SRS v1.0 — **authoritative source of the original requirements**. Newer explicit decisions in the plan take precedence (e.g. Next.js instead of Vite + React Router). | **Only** when the summary is insufficient, the exact original wording matters, or a requirement must be verified directly — read just the relevant pages, not the whole PDF |
+| `README.md` | Public setup/overview. Keep accurate. | When setup, commands or status change |
+
+The summary is a convenience, not a replacement for the SRS. If the summary and the PDF disagree, the PDF wins for
+original requirements; fix the summary and note it in its change log.
 
 ## Task workflow (mandatory)
 
-1. Read `IMPLEMENTATION_PLAN.md` before starting any implementation task.
-2. Identify the task ID (e.g. `T017`) the prompt refers to. If the prompt does not map to a task, say so and propose
-   how it fits the plan before writing code.
-3. Check the task's dependencies are COMPLETED. If not, stop and report.
-4. Implement **only** that task. Never silently continue to the next task.
-5. Meet the task's acceptance criteria and run its automated verification.
-6. Update the task's status and notes in `IMPLEMENTATION_PLAN.md` (COMPLETED / BLOCKED / IN PROGRESS), and the
-   decision log if a decision was made or changed.
-7. If the plan needs to change (task too large, wrong order, new risk), explain why and update the plan explicitly —
+1. Read this file (`CLAUDE.md`).
+2. Read the requested task and its dependencies in `IMPLEMENTATION_PLAN.md` (plus relevant decisions/conventions).
+   Identify the task ID (e.g. `T017`). If the prompt does not map to a task, say so and propose how it fits the plan
+   before writing code.
+3. Consult the relevant parts of `docs/requirements-summary.md` (use the FR/NFR IDs from the plan's traceability
+   table). Open the SRS PDF only as described in **Key documents**.
+4. Check the task's dependencies are COMPLETED. If not, stop and report.
+5. Implement **only** that task. Never silently continue to the next task.
+6. Meet the task's acceptance criteria and run its automated verification.
+7. Update the task's status and notes in `IMPLEMENTATION_PLAN.md` (COMPLETED / BLOCKED / IN PROGRESS), and the
+   decision log if a decision was made or changed. If a task introduces an environment variable, add it to the
+   relevant `.env.example` file and the plan's §5.2 table.
+8. If the plan needs to change (task too large, wrong order, new risk), explain why and update the plan explicitly —
    never deviate silently. If a task is too large for one session, propose subtasks before proceeding.
-8. Finish with the report described in **Reporting after every task** below.
+9. Finish with the report described in **Reporting after every task** below.
 
 Status values: `NOT STARTED`, `IN PROGRESS`, `BLOCKED`, `COMPLETED`. A task is COMPLETED only when its acceptance
 criteria are met and verified — never merely because files exist.
