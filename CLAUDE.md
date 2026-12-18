@@ -1,0 +1,180 @@
+# CLAUDE.md — TixRush project instructions
+
+TixRush ("Beat the rush. Secure your spot.") is a high-demand ticketing and flash-sale reservation platform built as a
+software-engineering portfolio project. The core engineering goal is **correct allocation of scarce inventory under
+concurrency**: no overselling, no duplicate reservations/orders, and no inconsistent reservation/payment states.
+Correctness, tests and honest evidence matter more than visual polish.
+
+## Imported instructions
+
+The Next.js-generated agent rules live in `frontend/AGENTS.md` and are imported here (they apply to work inside
+`frontend/` only):
+
+@frontend/AGENTS.md
+
+Note: the docs that file refers to are at `frontend/node_modules/next/dist/docs/`. This Next.js version (16.x) differs
+from older training data (e.g. Middleware is now called **Proxy** / `proxy.ts`). Read the relevant bundled doc before
+writing Next.js code. Do not edit `frontend/AGENTS.md` by hand — `next dev` regenerates it.
+
+## Key documents (read before implementing)
+
+| Document | Purpose |
+|---|---|
+| `IMPLEMENTATION_PLAN.md` | Task roadmap, task IDs, status, acceptance criteria, architectural decisions, open questions. **Authoritative for what to build next.** |
+| `docs/TixRush_Software_Requirements_Specification.pdf` | Requirements baseline (FR-xx / NFR-xx). Superseded by newer explicit decisions recorded in the plan (e.g. Next.js instead of Vite + React Router). |
+| `README.md` | Public setup/overview. Keep accurate. |
+
+## Task workflow (mandatory)
+
+1. Read `IMPLEMENTATION_PLAN.md` before starting any implementation task.
+2. Identify the task ID (e.g. `T017`) the prompt refers to. If the prompt does not map to a task, say so and propose
+   how it fits the plan before writing code.
+3. Check the task's dependencies are COMPLETED. If not, stop and report.
+4. Implement **only** that task. Never silently continue to the next task.
+5. Meet the task's acceptance criteria and run its automated verification.
+6. Update the task's status and notes in `IMPLEMENTATION_PLAN.md` (COMPLETED / BLOCKED / IN PROGRESS), and the
+   decision log if a decision was made or changed.
+7. If the plan needs to change (task too large, wrong order, new risk), explain why and update the plan explicitly —
+   never deviate silently. If a task is too large for one session, propose subtasks before proceeding.
+8. Finish with the report described in **Reporting after every task** below.
+
+Status values: `NOT STARTED`, `IN PROGRESS`, `BLOCKED`, `COMPLETED`. A task is COMPLETED only when its acceptance
+criteria are met and verified — never merely because files exist.
+
+## Repository layout (actual)
+
+```
+TIXRUSH/
+├── backend/    Spring Boot 4.2.1, Java 21, Maven wrapper; base package com.tixrush.tixrush_backend
+├── frontend/   Next.js 16.5 (App Router, src/ dir, @/* alias), React 19, TypeScript, Tailwind CSS 4, ESLint 10
+├── database/   Local DB bootstrap SQL scripts (not migrations). Flyway migrations live in backend/src/main/resources/db/migration
+├── docs/       SRS and engineering docs
+├── CLAUDE.md, IMPLEMENTATION_PLAN.md, README.md
+```
+
+## Commands (Windows 11, PowerShell)
+
+Backend (run from `backend/`):
+- Compile: `.\mvnw.cmd compile`
+- Unit + integration tests: `.\mvnw.cmd verify` (once T009 introduces the unit/IT split; before that `.\mvnw.cmd test`)
+- Run: `.\mvnw.cmd spring-boot:run` (needs MySQL running and `DB_PASSWORD` provided — see README)
+
+Frontend (run from `frontend/`):
+- Dev server: `npm run dev` (http://localhost:3000)
+- Lint: `npm run lint`
+- Build: `npm run build`
+- Additional scripts (`typecheck`, `test`) are added by plan tasks; check `package.json` for what exists.
+
+Give the user PowerShell-compatible commands (`$env:VAR = 'x'`, `Invoke-RestMethod`, `curl.exe`), never bash-only syntax.
+
+## Architecture rules
+
+- **Modular monolith** in one Spring Boot app. No microservices.
+- Backend modules are packages under `com.tixrush.tixrush_backend`: `shared`, `identity`, `catalog`, `inventory`,
+  `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. Each module owns its tables.
+  Other modules call a module through its public service/API classes, not its repositories or entities.
+  Inside a module: `api` (controllers + DTOs), `application` (services, transactions), `domain` (entities, enums,
+  rules), `infrastructure` (repositories, external adapters) — only create sub-packages that are needed.
+- REST API under `/api/v1`, JSON, DTOs only (never expose JPA entities), errors as RFC 9457 `ProblemDetail` with a
+  machine-readable `code` (e.g. `SOLD_OUT`, `HOLD_EXPIRED`) — see plan decision log.
+- Business rules live in the Spring Boot backend. Next.js API routes/Route Handlers/Server Actions/Proxy may only do
+  thin session/proxy work — never reservation, inventory, pricing or authorisation rules.
+- Only the backend talks to MySQL. The frontend talks to the backend via REST.
+- Frontend: Server Components by default; Client Components only for interactivity (countdowns, queue polling, forms).
+  Shared UI in `src/components/`, feature code in `src/features/<feature>/`, API client/config in `src/lib/`.
+  No React Router.
+- Spring Boot 4 notes: starters are modular (e.g. `spring-boot-starter-webmvc`, `*-test` starters per technology);
+  Flyway needs `spring-boot-starter-flyway` + `flyway-mysql`; Jackson 3 is the default. Verify starter names and APIs
+  against Boot 4.2 documentation when adding dependencies rather than assuming Boot 3 conventions.
+
+## Development rules
+
+### Task boundaries
+- Work only on the task explicitly requested in the current prompt. Do not start future tasks without permission.
+- No unrelated refactors. No new dependencies or infrastructure without a clear, stated reason.
+- Do not silently change established architectural decisions (see the plan's decision log).
+- If a task is too large for one prompt, explain why and propose smaller subtasks before proceeding.
+
+### Code quality
+- Follow existing project conventions. Prefer simple, maintainable, well-structured code with meaningful names.
+- Keep business logic out of controllers and UI components. Separate API contracts/DTOs, domain logic and persistence.
+- Validate all input on the backend (Jakarta Bean Validation + domain checks). Handle errors explicitly.
+- Never expose stack traces, internal exceptions, credentials or database details to clients.
+- Avoid duplicated business logic, unnecessary abstractions and premature optimisation.
+
+### Security
+- Never commit secrets or credentials. Never hard-code passwords, signing keys or tokens (use env vars / ignored
+  local files; commit only `*.example` files with placeholders).
+- Never put secrets in `NEXT_PUBLIC_` variables (they are shipped to the browser).
+- Hash passwords with Spring Security's password encoders (BCrypt/Argon2 via `DelegatingPasswordEncoder`).
+- Enforce authorisation on the backend (role and object ownership), not by hiding UI controls.
+- Never trust prices, roles, quantities, totals or ownership claims sent by the browser.
+- Never store real payment-card data. Never log passwords, tokens, secrets or payment details.
+
+### Database and transactions
+- All schema changes via Flyway migrations (`V<n>__<description>.sql`). Never edit an applied migration; add a new
+  one. Hibernate `ddl-auto` must stay `none`/`validate` — never `update`/`create`.
+- MySQL (InnoDB) is authoritative for inventory, reservations, orders and payments. Redis (if ever added) is never the
+  sole oversell protection.
+- Inventory changes use **conditional atomic updates** (`... WHERE available_quantity >= :qty`) and check the affected
+  row count. State transitions use conditional updates (`... WHERE status = :expected`). Back them with CHECK, FOREIGN
+  KEY and UNIQUE constraints.
+- Keep transactions short. Never call the payment provider (or any slow external call) inside a DB transaction.
+- Money: `DECIMAL(12,2)` in MySQL, `BigDecimal` in Java, never floating point.
+- Time: store UTC (`DATETIME(6)` + `Instant`), use an injected `java.time.Clock`, render in the user's local timezone.
+- Background jobs must be idempotent and safe under retries, duplicate execution, concurrent instances and restarts
+  (claim work with conditional updates or `SELECT ... FOR UPDATE SKIP LOCKED`).
+
+### Testing and verification
+- Add automated tests appropriate to every task. Plan tests alongside implementation.
+- Use real MySQL integration tests (`*IT`, local `tixrush_test_db`) when transaction, constraint or concurrency
+  behaviour is the subject. Mocks are not a substitute for that.
+- Run the relevant tests and quality checks after implementing. Never claim tests pass unless you ran them.
+- Never remove, skip or weaken tests to make a task pass. Report skipped tests and verification limits honestly.
+
+### Documentation
+- Keep `README.md` accurate. Update docs when setup or decisions change.
+- Never document planned features as implemented. Never claim deployment, performance or reliability results without
+  recorded evidence. Never invent benchmark numbers, screenshots, badges, links or test counts.
+
+### Git restrictions — very important
+The user manages Git manually. You must **never** run `git commit`, `git push`, `git pull`, `git checkout`,
+`git switch`, `git merge`, `git rebase`, `git reset`, `git stash`, `git init`, or any other Git command, and never
+modify Git configuration, remotes, branches, hooks or the `.git` directory. Do not use Git commands at all (including
+read-only ones) unless the user explicitly authorises a specific Git operation in the current prompt.
+At the end of every task, provide a suggested conventional commit message for the user to run manually.
+
+### Infrastructure deferral
+- No Dockerfiles or Docker Compose until the plan's P12 tasks. No deployment/hosting unless explicitly requested.
+- No Redis or RabbitMQ until the plan reaches a task that justifies it (see decision log).
+- Keep the code deployment-ready: externalised config, no hard-coded hosts/credentials, documented env vars.
+
+## Manual verification responsibility
+
+For every task decide whether the user can meaningfully verify it by hand.
+- If yes: explain in beginner-friendly terms which apps must be running, exact PowerShell commands, URLs/screens, test
+  data, actions, the expected result, and what a failure looks like.
+- If not: state `Manual verification: Not applicable — this task is verified through automated tests/code inspection.`
+  and explain what evidence was used instead. Do not invent manual checks that prove nothing.
+
+## Reporting after every task
+
+End every implementation prompt with this report:
+
+1. **Task ID and title**
+2. **Status** — COMPLETED, PARTIALLY COMPLETED or BLOCKED; explain anything incomplete.
+3. **What was implemented** — functionality and important technical decisions.
+4. **Files changed** — created / modified / deleted, each with a short explanation.
+5. **Architecture and implementation notes** — decisions, dependencies, API contracts, migrations, anything that
+   affects future work.
+6. **Verification performed** — exact commands/tests run and their actual results; clearly list what was not verified.
+7. **Manual verification instructions** — exact PowerShell commands, URLs, UI actions, test data, expected results and
+   failure signs; or the explicit "Not applicable" statement with the reason.
+8. **Remaining issues and blockers** — limitations, assumptions, manual actions required from the user.
+9. **Implementation plan update** — status/notes changed in `IMPLEMENTATION_PLAN.md`; the next eligible task and its
+   prerequisites (do not start it).
+10. **Suggested commit message** — conventional commit format; do not execute it.
+11. **Recommended next prompt context** — what the next prompt should include: relevant files, APIs, classes,
+    migrations, decisions, constraints, and anything that would cause duplicate work if omitted.
+
+Never conceal a blocker. If blocked, explain the issue and the smallest action needed to unblock it.

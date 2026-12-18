@@ -1,0 +1,345 @@
+# TixRush
+
+**Beat the rush. Secure your spot.**
+
+TixRush is a high-demand ticketing and flash-sale reservation platform. It focuses on one hard problem: **many
+people trying to buy a small amount of stock at the same moment**. The system has to stay correct while that happens.
+
+> **Project status: early development.** The repository contains the project scaffolding (a Spring Boot backend and a
+> Next.js frontend) and the engineering plan. **None of the features described below are implemented yet.** Progress
+> is tracked task by task in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). This README will be updated as
+> features land. It will not claim anything that has not been built and verified.
+
+---
+
+## Contents
+
+- [Overview](#overview)
+- [The problem](#the-problem)
+- [Planned features](#planned-features)
+- [Key engineering challenges](#key-engineering-challenges)
+- [Technology stack](#technology-stack)
+- [Architecture](#architecture)
+- [Project structure](#project-structure)
+- [Prerequisites](#prerequisites)
+- [Local development setup](#local-development-setup)
+- [Configuration and environment variables](#configuration-and-environment-variables)
+- [Database and migrations](#database-and-migrations)
+- [Running the backend](#running-the-backend)
+- [Running the frontend](#running-the-frontend)
+- [Testing and verification](#testing-and-verification)
+- [API documentation](#api-documentation)
+- [Roadmap and implementation status](#roadmap-and-implementation-status)
+- [Security considerations](#security-considerations)
+- [Limitations and out-of-scope features](#limitations-and-out-of-scope-features)
+- [Future improvements](#future-improvements)
+
+---
+
+## Overview
+
+TixRush is a responsive web application with three roles:
+
+| Role | What they do |
+|---|---|
+| **Customer** | Browse events and flash sales, join a waiting room, reserve tickets/products, pay through a simulated provider, view orders and digital tickets. |
+| **Organiser** | Create and publish events (with ticket categories) and flash sales (with products), set prices, stock, purchase limits and sale windows, and monitor sales. |
+| **Administrator** | Manage users, view platform-wide sales, inventory, reservation, order and payment summaries, and inspect audit records. |
+
+This is a portfolio project for a software-engineering internship. The emphasis is on correctness, automated
+testing, maintainability and **measured** evidence rather than on visual polish.
+
+## The problem
+
+When 5,000 people try to buy the last 100 tickets at the same time, a naive "check stock, then save order"
+implementation oversells. Retries and double-clicks create duplicate reservations. A payment that succeeds just as a
+hold expires leaves the system in a contradictory state. TixRush is designed so that:
+
+- confirmed plus actively held quantities **never exceed** the configured stock;
+- retrying the same request **never** allocates stock twice;
+- payment confirmation and hold expiry can **never both win** for the same reservation;
+- duplicate or delayed payment callbacks **never** create duplicate orders or tickets.
+
+These are design goals. They will be listed as guarantees only after the concurrency and failure tests in the plan
+exist and pass.
+
+## Planned features
+
+All of the following are **planned and not yet implemented**:
+
+- Registration and login with JWT-based, role-based access control.
+- Organiser management of events, ticket categories, flash sales and products, with a draft → published → cancelled lifecycle.
+- Public catalogue showing live availability and sale status.
+- Temporary inventory holds with automatic expiry.
+- Per-customer purchase limits and idempotent reservation requests.
+- A simulated payment provider covering success, failure, timeout, delayed callbacks and duplicate callbacks.
+- Orders and unique digital ticket references.
+- A virtual waiting room with expiring admission tokens.
+- Organiser sales monitoring and an administrator dashboard.
+- Health checks, correlation IDs, structured logs and business metrics.
+- Concurrency tests and load tests with recorded results.
+
+## Key engineering challenges
+
+| Challenge | Planned approach |
+|---|---|
+| Concurrency-safe inventory | MySQL is the source of truth. Stock is allocated with a single conditional `UPDATE ... WHERE available_quantity >= :qty` and the affected-row count is checked. `CHECK` constraints enforce `available + held + sold = total`. |
+| Temporary holds | Each reservation has an `expires_at`. A background worker claims due holds with `SELECT ... FOR UPDATE SKIP LOCKED` and releases each one exactly once, using conditional state transitions. |
+| Reservation lifecycle | An explicit state machine (`PENDING_PAYMENT`, `PAYMENT_PROCESSING`, `CONFIRMED`, `EXPIRED`, `CANCELLED`, `PAYMENT_FAILED`). Every transition is a conditional update, so only one competing transition can succeed. |
+| Idempotency | A required `Idempotency-Key` header, unique database constraints scoped per user, and request fingerprints that detect a reused key with a different payload. |
+| Payments | A simulated provider that sends HMAC-signed callbacks. The provider is never called inside a database transaction. Callbacks are deduplicated, and there is at most one order per reservation, enforced by a `UNIQUE` constraint. |
+| Waiting room | Queue entries in MySQL with hashed, expiring admission tokens, admitted in controlled batches. Redis is considered only if measurements justify it. |
+| Background reliability | Idempotent scheduled jobs and a transactional outbox. Jobs are safe to retry, safe to run on several instances at once, and safe across restarts. |
+| Evidence | A JUnit concurrency test (100 units against hundreds of parallel requests), followed by k6 load tests that record throughput, p50/p95/p99 latency, error rates and the test environment. |
+
+The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) (sections 3 and 4).
+
+## Technology stack
+
+| Layer | Technology (versions as currently in the repository) |
+|---|---|
+| Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10 |
+| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator), Maven wrapper |
+| Database | MySQL Community Server 8.4 LTS (InnoDB) |
+| Planned additions | Spring Security + JWT, Bean Validation, Flyway, Vitest + React Testing Library, Playwright, k6, GitHub Actions |
+| Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
+
+## Architecture
+
+TixRush is a **modular monolith**: a single Spring Boot application divided into business modules with clear
+boundaries. Only the backend talks to MySQL. The Next.js frontend talks to the backend over a versioned REST API
+(`/api/v1`). Business rules are not implemented in Next.js.
+
+**Planned architecture.** This diagram shows the target design, not current functionality:
+
+```mermaid
+flowchart LR
+    Browser["Browser"] --> Next["Next.js frontend<br/>(Server + Client Components,<br/>thin session/proxy routes)"]
+    Next -->|"REST /api/v1 (JWT)"| API
+
+    subgraph Backend["Spring Boot modular monolith"]
+        API["API layer<br/>(controllers, DTOs, validation, errors)"]
+        API --> Identity["identity"]
+        API --> Catalog["catalog"]
+        API --> Reservation["reservation"]
+        API --> Payment["payment"]
+        API --> Order["order"]
+        API --> Admission["admission (waiting room)"]
+        API --> Admin["admin / audit"]
+        Reservation --> Inventory["inventory"]
+        Payment --> Reservation
+        Payment --> Order
+        Jobs["Scheduled jobs<br/>(hold expiry, payment timeout,<br/>outbox publisher, admission)"] --> Reservation
+        Jobs --> Notification["notification"]
+        Sim["Simulated payment provider"] -->|"signed callbacks"| API
+        Payment --> Sim
+    end
+
+    Backend -->|"JDBC / transactions"| DB[("MySQL 8.4<br/>authoritative store")]
+```
+
+Why not microservices? Splitting the system would add network failure modes, distributed data ownership and
+deployment overhead before the core reservation invariant has been proven. Possible future extraction candidates are
+admission, notification and payment integration.
+
+## Project structure
+
+Current layout:
+
+```
+TIXRUSH/
+├── backend/                 Spring Boot application (package com.tixrush.tixrush_backend)
+│   ├── src/main/java/...    Application code (currently only the generated entry point)
+│   ├── src/main/resources/  application.properties (Flyway migrations will live in db/migration)
+│   ├── src/test/java/...    Tests
+│   ├── pom.xml
+│   └── mvnw, mvnw.cmd       Maven wrapper
+├── frontend/                Next.js application
+│   ├── src/app/             App Router routes (currently the generated starter page)
+│   ├── public/
+│   └── package.json
+├── database/                Local database bootstrap scripts (planned, task T003)
+├── docs/                    Software Requirements Specification and engineering docs
+├── CLAUDE.md                Instructions for the AI coding assistant used in this project
+├── IMPLEMENTATION_PLAN.md   Roadmap, decisions, task status
+└── README.md
+```
+
+Planned backend modules (packages under `com.tixrush.tixrush_backend`): `shared`, `identity`, `catalog`,
+`inventory`, `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`.
+
+## Prerequisites
+
+Development uses Windows 11 and PowerShell. Docker is **not** required.
+
+| Tool | Version used | Check with |
+|---|---|---|
+| JDK | 21 (Temurin 21.0.12 verified) | `java -version` |
+| Node.js | 22.x (22.19.0 verified) | `node -v` |
+| npm | 10.x (10.9.3 verified) | `npm -v` |
+| MySQL Community Server | 8.4 LTS (8.4.13 verified) | `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" --version` |
+| MySQL Workbench | any recent | — |
+| Git | any recent | `git --version` |
+
+Maven does not need to be installed. The project uses the included Maven wrapper (`mvnw.cmd`).
+
+## Local development setup
+
+1. **Clone the repository** and open it in VS Code.
+2. **Start MySQL.** Make sure the `MySQL84` Windows service is running:
+   ```powershell
+   Get-Service MySQL84
+   ```
+   If an older `MySQL80` service is also installed, keep it stopped. Both use port 3306.
+3. **Create the databases and the application user.** The intended names are database `tixrush_db`, test
+   database `tixrush_test_db` and user `tixrush_app`. A setup script is planned in task T003. Until it exists, create
+   them manually in MySQL Workbench.
+4. **Install frontend dependencies:**
+   ```powershell
+   cd frontend
+   npm install
+   ```
+5. **Run the backend and frontend** as described below.
+
+## Configuration and environment variables
+
+Configuration is kept out of the code, and secrets are never committed.
+
+Backend variables currently read by `backend/src/main/resources/application.properties`:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `DB_URL` | `jdbc:mysql://localhost:3306/tixrush_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | JDBC URL |
+| `DB_USERNAME` | `tixrush_app` | Application database user |
+| `DB_PASSWORD` | *(none, required)* | Must be supplied. There is deliberately no fallback. |
+
+The backend listens on port `8080`.
+
+More variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, test database settings,
+`PAYMENT_CALLBACK_SECRET` and `BACKEND_API_BASE_URL` for the frontend. They will be documented here, with
+`.env.example` files, as the corresponding tasks are completed. The full planned list is in
+`IMPLEMENTATION_PLAN.md` §5.2. Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the
+browser.
+
+## Database and migrations
+
+- MySQL is the authoritative store for users, catalogue, inventory, reservations, payments and orders.
+- Hibernate does **not** manage the schema (`spring.jpa.hibernate.ddl-auto=none`).
+- **Planned (task T005):** Flyway migrations in `backend/src/main/resources/db/migration`, named
+  `V<number>__<description>.sql`, applied automatically on startup. An applied migration is never edited; changes go
+  in new migrations.
+- Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
+
+## Running the backend
+
+From PowerShell, with MySQL running and the database and user created:
+
+```powershell
+cd backend
+$env:DB_PASSWORD = '<your tixrush_app password>'   # applies to this terminal session only
+.\mvnw.cmd spring-boot:run
+```
+
+Then, in a second terminal:
+
+```powershell
+Invoke-RestMethod http://localhost:8080/actuator/health
+```
+
+A working setup returns `status : UP`. If the application fails at startup with a datasource or "Access denied"
+error, check that the MySQL service is running and that the database, user and password are correct.
+
+> Task T004 will add support for an ignored `backend/.env` file, so you won't need to set the password in every new
+> terminal.
+
+## Running the frontend
+
+```powershell
+cd frontend
+npm run dev
+```
+
+Open http://localhost:3000. It currently shows the generated Next.js starter page. Other scripts: `npm run build`,
+`npm run start`, `npm run lint`.
+
+## Testing and verification
+
+What exists today:
+
+| Command | What it does | Status |
+|---|---|---|
+| `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
+| `cd backend; .\mvnw.cmd test` | Runs the generated `contextLoads` test | Needs a reachable `tixrush_db` and `DB_PASSWORD`. Not yet verified. |
+| `cd frontend; npm run lint` | ESLint | Verified to pass |
+
+Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
+
+- **Backend unit tests** (`*Test`), for example for the reservation state machine and validation rules.
+- **MySQL integration tests** (`*IT`, run with `.\mvnw.cmd verify`) against a dedicated local `tixrush_test_db`.
+  These cover constraints, transactions and concurrency behaviour. Mocks are not used where database behaviour is
+  what's being tested.
+- **Concurrency tests**: hundreds of parallel reservation attempts against a 100-unit pool, followed by SQL
+  assertions that the inventory invariant held.
+- **Failure tests**: duplicate requests, duplicate and delayed payment callbacks, payment/expiry races and restarts.
+- **Frontend tests**: Vitest and React Testing Library, plus Playwright for end-to-end flows.
+- **Load tests**: k6, with results recorded only as actually measured.
+- **CI**: GitHub Actions running backend and frontend checks.
+
+## API documentation
+
+The API will be versioned under `/api/v1` and will use JSON DTOs. Errors will follow RFC 9457 Problem Details with a
+machine-readable `code` (for example `SOLD_OUT`, `HOLD_EXPIRED`, `IDEMPOTENCY_CONFLICT`). The planned endpoint
+outline is in `IMPLEMENTATION_PLAN.md` §5.1. Interactive OpenAPI/Swagger UI documentation is planned (task T020),
+subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
+
+## Roadmap and implementation status
+
+| Phase | Focus | Status |
+|---|---|---|
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Not started (scaffolding generated) |
+| P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
+| P2 | Authentication and authorisation | Not started |
+| P3 | Events, ticket categories, flash sales, inventory pools | Not started |
+| P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
+| P5 | Hold expiry, transactional outbox, notifications | Not started |
+| P6 | Simulated payments, orders, tickets, failure scenarios | Not started |
+| P7 | Waiting room, admission tokens, rate limiting | Not started |
+| P8 | Customer frontend | Not started |
+| P9 | Organiser and administrator interfaces | Not started |
+| P10 | Security, observability, end-to-end tests | Not started |
+| P11 | Load testing and portfolio evidence | Not started |
+| P12 | Docker and deployment | Not started (intentionally deferred) |
+
+Task-level detail and status are in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md).
+
+## Security considerations
+
+Security principles that apply from the first feature onwards:
+
+- Passwords are hashed with Spring Security password encoders (BCrypt/Argon2).
+- Secrets come from environment variables or ignored local files. Only `*.example` files are committed.
+- Authorisation, both role-level and ownership-level, is enforced on the backend. Hiding UI controls is not treated
+  as security.
+- Prices, roles, totals and ownership sent by the browser are never trusted.
+- No real payment-card data is requested or stored. The payment provider is simulated.
+- Rate limiting is planned for authentication, queue, reservation and checkout endpoints.
+- Passwords, tokens and payment details are never written to logs.
+
+## Limitations and out-of-scope features
+
+- **Current state:** only scaffolding exists. There is no working ticketing functionality yet.
+- **Out of scope for the first release:** real payment processing, refunds and chargebacks, assigned seating and
+  seat maps, resale, native mobile apps, multi-region deployment, ML-based fraud or bot detection, and microservices.
+- **Deferred on purpose:** Docker, Docker Compose and hosting come after the core application and its tests are
+  stable. Development runs directly on Windows with a locally installed MySQL.
+- Any performance numbers published later will describe a single development machine. They will not be a claim of
+  production-scale capacity.
+
+## Future improvements
+
+- Docker Compose environment and a hosted demonstration deployment (phase P12).
+- Redis-backed waiting room and rate limiting, if measurements justify it.
+- OpenTelemetry tracing.
+- Email notifications.
+- Automated module-boundary verification (for example with Spring Modulith).
+- Refunds and assigned seating, as separate future scope.
