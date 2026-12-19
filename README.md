@@ -149,7 +149,7 @@ Current layout:
 ```
 TIXRUSH/
 ├── backend/                 Spring Boot application (package com.tixrush.tixrush_backend)
-│   ├── src/main/java/...    Application code (currently only the generated entry point)
+│   ├── src/main/java/...    Application code: one package per module (structure only so far) + shared kernel
 │   ├── src/main/resources/  application.properties; db/migration/ holds Flyway migrations
 │   ├── src/test/java/...    Tests
 │   ├── pom.xml
@@ -168,8 +168,11 @@ TIXRUSH/
 └── README.md
 ```
 
-Planned backend modules (packages under `com.tixrush.tixrush_backend`): `shared`, `identity`, `catalog`,
-`inventory`, `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`.
+Backend module packages under `com.tixrush.tixrush_backend`: `shared`, `identity`, `catalog`, `inventory`,
+`reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. Each package currently contains
+only a `package-info.java` describing its responsibility; `shared` also holds the shared kernel (UTC `Clock` bean,
+`tixrush.*` configuration root, datasource password check). Module boundaries and dependency rules are documented in
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Prerequisites
 
@@ -224,8 +227,15 @@ Backend variables:
 | `TEST_DB_URL` | `jdbc:mysql://localhost:3306/tixrush_test_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | Automated tests (`test` profile) | |
 | `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
 | `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
+| `LOG_STRUCTURED_FORMAT` | *(empty)* | Running application | Empty: readable text logs. `logstash`, `ecs` or `gelf`: one JSON object per log line (Spring Boot structured logging) |
 
 The backend listens on port `8080`.
+
+**Request tracing.** Every backend response carries an `X-Correlation-Id` header. A client may send its own ID
+(letters, digits, `.`, `_`, `-`, at most 64 characters, for example `demo-123`); anything else is replaced with a
+generated UUID. Error responses repeat the same ID in their `correlationId` field, and every log line written while
+handling the request shows `[correlationId=<id>]` (or a `correlationId` JSON field), so a failed request can be
+found in the logs.
 
 ### Setting up `backend/.env`
 
@@ -355,9 +365,10 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db`, applies Flyway migrations there, and runs Hibernate schema validation | Verified passing (6 tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (45 tests), also with the database URLs pointing to an unreachable port. |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (45 unit + 6 integration tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
-| `cd frontend; npm run typecheck` | TypeScript type check (`tsc --noEmit`) | Verified to pass |
+| `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
 | `cd frontend; npm test` | Vitest unit and component tests (`src/**/*.test.{ts,tsx}`, jsdom). No backend or database needed. | Verified to pass (2 files, 20 tests). In an interactive terminal Vitest keeps **watching** for changes after the run; press `q` to quit. Use `npx vitest run` for a single run. |
 
@@ -366,13 +377,26 @@ Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 - **Backend unit tests** (`*Test`), for example for the reservation state machine and validation rules.
 - **MySQL integration tests** (`*IT`, run with `.\mvnw.cmd verify`) against a dedicated local `tixrush_test_db`.
   These cover constraints, transactions and concurrency behaviour. Mocks are not used where database behaviour is
-  what's being tested.
+  what's being tested. *(Infrastructure in place since T009: `@MySqlIntegrationTest`, `DatabaseCleaner`, and a guard
+  that refuses any test database whose name does not end with `_test_db`.)*
 - **Concurrency tests**: hundreds of parallel reservation attempts against a 100-unit pool, followed by SQL
   assertions that the inventory invariant held.
 - **Failure tests**: duplicate requests, duplicate and delayed payment callbacks, payment/expiry races and restarts.
 - **Frontend tests**: Vitest and React Testing Library, plus Playwright for end-to-end flows.
 - **Load tests**: k6, with results recorded only as actually measured.
-- **CI**: GitHub Actions running backend and frontend checks.
+- **CI**: GitHub Actions running backend and frontend checks (see below).
+
+### Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request, as two independent jobs:
+
+| Job | What it runs |
+|---|---|
+| **Backend CI** | Java 21 (Temurin), `./mvnw verify`: all unit tests, then the MySQL integration tests against a temporary MySQL 8.4 service container that contains only `tixrush_test_db` and a CI-only, least-privilege user (throwaway credentials, no real secrets) |
+| **Frontend CI** | Node 22: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --run`, `npm run build` |
+
+The checks mirror the local commands above. A green run in the repository's **Actions** tab is the final verification
+of a change. *(Status: workflow added; its first GitHub run has not been confirmed yet.)*
 
 ## API documentation
 
@@ -385,8 +409,8 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell done; frontend test tooling implemented (awaiting verification) |
-| P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
+| P1 | Backend architecture, test infrastructure, error handling, CI | In progress: module skeleton, test infrastructure, error handling and correlation IDs done; CI workflow added, awaiting its first GitHub run |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |

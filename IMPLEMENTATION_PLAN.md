@@ -114,6 +114,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | D-22 | Backend local secrets come from environment variables or an **ignored** `backend/.env` file imported with `spring.config.import=optional:file:.env[.properties]`. Frontend uses `.env.local` (ignored). Only `*.example` files are committed. | Accepted (set up in T002/T004) | Windows-friendly, keeps secrets out of Git. |
 | D-23 | Observability: Actuator (health, info; metrics secured), Spring Boot structured console logging, `X-Correlation-Id` header + MDC; Micrometer custom metrics (Should). | Accepted | NFR-07. |
 | D-24 | Docker, Compose, hosting deferred to P12. CI uses GitHub-hosted runners (a MySQL service in CI is not local Docker usage). | Accepted | User decision. |
+| D-25 | Configuration properties: immutable `@ConfigurationProperties` records. `shared.config.TixrushProperties` (prefix `tixrush`) holds only cross-cutting settings; each module binds its own record from `tixrush.<module>.*` (e.g. `tixrush.reservation.hold-duration`) and registers it in its own configuration. Defaults live in the record; invalid values fail startup. Secrets never go in these records. | Accepted (T008) | Keeps module settings with their owner, so `shared` never depends on a business module (D-03). |
 
 ---
 
@@ -190,12 +191,36 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   `POST /payments/simulated/callback` (authenticated by HMAC signature, not JWT).
 - Mutating, retry-prone endpoints (`POST /reservations`, `POST /reservations/{id}/checkout`) require an
   `Idempotency-Key` header (UUID recommended).
-- Error codes (initial set): `VALIDATION_FAILED`, `UNAUTHENTICATED`, `ACCESS_DENIED`, `NOT_FOUND`,
-  `EMAIL_ALREADY_REGISTERED`, `INVALID_CREDENTIALS`, `ACCOUNT_SUSPENDED`, `INVALID_SALE_CONFIGURATION`,
-  `INVALID_STATE_TRANSITION`, `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE`, `SOLD_OUT`,
-  `QUANTITY_LIMIT_EXCEEDED`, `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_CONFLICT`, `HOLD_EXPIRED`,
-  `RESERVATION_NOT_PAYABLE`, `PAYMENT_FAILED`, `QUEUE_TOKEN_REQUIRED`, `QUEUE_TOKEN_INVALID`, `RATE_LIMITED`,
-  `INTERNAL_ERROR`. Add new codes to the `ErrorCode` enum and this list.
+- Error codes: the `code` property of every error response, defined in `shared.error.ErrorCode` (the enum holds the
+  single code → status mapping). Constant names are a public contract: never rename or remove one; add new codes to the
+  enum, this table and `ErrorCodeTest`. Statuses for codes of future features are initial choices; the owning task may
+  refine them with a plan update.
+
+  | Code | Status | Used for |
+  |---|---|---|
+  | `VALIDATION_FAILED` | 400 | Bean Validation failure; response has `errors[{field,message}]` (T010) |
+  | `INVALID_REQUEST` | 400 | Malformed JSON, wrong value types, missing parameters, other client errors raised by Spring MVC (added T010) |
+  | `NOT_FOUND` | 404 | Unknown path or `NotFoundException` |
+  | `METHOD_NOT_ALLOWED` | 405 | HTTP method not supported by the endpoint; `Allow` header set (added T010) |
+  | `UNSUPPORTED_MEDIA_TYPE` | 415 | Request body content type not supported (added T010) |
+  | `INTERNAL_ERROR` | 500 | Any unexpected exception or 5xx; generic detail, logged server-side |
+  | `UNAUTHENTICATED` | 401 | Missing/invalid token (T014–T017) |
+  | `ACCESS_DENIED` | 403 | Role or ownership check failed |
+  | `EMAIL_ALREADY_REGISTERED` | 409 | Registration (T015) |
+  | `INVALID_CREDENTIALS` | 401 | Login (T016) |
+  | `ACCOUNT_SUSPENDED` | 403 | Login / authenticated calls by a suspended user |
+  | `INVALID_SALE_CONFIGURATION` | 422 | Well-formed but inconsistent sale data (e.g. end before start) |
+  | `INVALID_STATE_TRANSITION` | 409 | Lifecycle change not allowed from the current state |
+  | `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE` | 409 | Reservation outside the sale window / on a cancelled or closed sale |
+  | `SOLD_OUT` | 409 | Not enough available inventory |
+  | `QUANTITY_LIMIT_EXCEEDED` | 422 | Per-request or per-customer limit |
+  | `IDEMPOTENCY_KEY_REQUIRED` | 400 | Missing `Idempotency-Key` header |
+  | `IDEMPOTENCY_CONFLICT` | 409 | Same key, different payload (D-15) |
+  | `HOLD_EXPIRED` | 409 | Action on an expired hold |
+  | `RESERVATION_NOT_PAYABLE` | 409 | Checkout on a reservation in the wrong state |
+  | `PAYMENT_FAILED` | 402 | Payment attempt failed (refine in T048/T049 if needed) |
+  | `QUEUE_TOKEN_REQUIRED`, `QUEUE_TOKEN_INVALID` | 403 | Admission token missing / invalid or expired |
+  | `RATE_LIMITED` | 429 | Rate limit exceeded |
 
 ### 5.2 Configuration and environment variables
 
@@ -207,6 +232,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `CORS_ALLOWED_ORIGINS` | backend | Comma-separated origins (default `http://localhost:3000`) | T014 |
 | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
+| `LOG_STRUCTURED_FORMAT` | backend | Optional JSON console logging (`logstash`, `ecs`, `gelf`); empty = text (default) | T011 |
 | `BACKEND_API_BASE_URL` | frontend (server-only) | Backend base address, e.g. `http://localhost:8080` (no `/api/v1`; the API client appends paths) | T006 |
 
 Example files: `backend/.env.example` and `frontend/.env.example` (committed, placeholders only). They list only
@@ -290,12 +316,12 @@ A task is COMPLETED only when **all** of the following hold:
 | T004 | Backend configuration baseline | Must | COMPLETED |
 | T005 | Flyway setup with baseline migration | Must | COMPLETED |
 | T006 | Frontend baseline shell and configuration | Must | COMPLETED |
-| T007 | Frontend unit-test tooling | Must | IN PROGRESS (awaiting user verification) |
-| T008 | Backend module skeleton and shared kernel | Must | NOT STARTED |
-| T009 | Unit/integration test split and MySQL test support | Must | NOT STARTED |
-| T010 | Global error handling (ProblemDetail + error codes) | Must | NOT STARTED |
-| T011 | Correlation IDs and structured logging | Must | NOT STARTED |
-| T012 | CI pipeline (GitHub Actions) | Must | NOT STARTED |
+| T007 | Frontend unit-test tooling | Must | COMPLETED |
+| T008 | Backend module skeleton and shared kernel | Must | COMPLETED |
+| T009 | Unit/integration test split and MySQL test support | Must | COMPLETED |
+| T010 | Global error handling (ProblemDetail + error codes) | Must | COMPLETED |
+| T011 | Correlation IDs and structured logging | Must | COMPLETED |
+| T012 | CI pipeline (GitHub Actions) | Must | IN PROGRESS (awaiting GitHub run) |
 | T013 | Users table and persistence | Must | NOT STARTED |
 | T014 | Spring Security baseline | Must | NOT STARTED |
 | T015 | Customer registration endpoint | Must | NOT STARTED |
@@ -568,7 +594,7 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T007 — Frontend unit-test tooling
-- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user running `npm test` locally ·
+- **Status:** COMPLETED (2026-12-19) — user confirmed: `npm test` → 2 test files passed, 20 tests passed ·
   **Priority:** Must · **Depends on:** T006
 - **Implementation notes (2026-12-19):**
   - Versions chosen for **Node 22.19** (the bundled Next 16 Vitest guide notes Vitest 5 + jsdom 31 target Node 24.15+):
@@ -614,7 +640,25 @@ exist at the time). The global definition of done (§7) applies to every task in
 ### P1 — Backend architecture and API foundation
 
 #### T008 — Backend module skeleton and shared kernel
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T005
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T005
+- **Implementation notes (2026-12-19):**
+  - `package-info.java` (responsibility + boundary paragraph) for all 11 D-01 module packages: `shared`, `identity`,
+    `catalog`, `inventory`, `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. No
+    sub-packages or placeholder classes; sub-packages appear with each module's first code (D-03).
+  - `shared.config.SharedKernelConfiguration`: `Clock` bean = `Clock.systemUTC()` (single source of "now"; tests use
+    `Clock.fixed` or replace the bean) and `@EnableConfigurationProperties(TixrushProperties.class)`.
+    `shared.config.TixrushProperties`: immutable record bound from `tixrush`, **no components yet** — no cross-cutting
+    setting exists; per-module settings convention recorded as **D-25**. No `@Validated` yet: the Bean Validation
+    starter arrives in T010.
+  - `shared.config.DatasourceCredentialsCheck` (T004) and its tests unchanged.
+  - `docs/architecture.md` created (module table, in-module layering, allowed/prohibited and intended dependency
+    directions, shared kernel, request flow; planned parts marked with their task IDs). README project structure,
+    module list and roadmap updated.
+  - No dependency, property, migration or database setting changed.
+  - Automated verification: `.\mvnw.cmd test` → BUILD SUCCESS, 9 tests, 0 failures (5 `DatasourceCredentialsCheckTest`,
+    3 new `SharedKernelConfigurationTest` using `ApplicationContextRunner` — no database — and `contextLoads`, which
+    as before needs MySQL + `TEST_DB_PASSWORD`). Negative check: bean temporarily changed to
+    `Clock.systemDefaultZone()` → test failed (`expected: Z but was: Asia/Colombo`); file restored and suite re-run.
 - **Objective:** Make module boundaries (D-01/D-03) concrete before features arrive.
 - **Scope:** `package-info.java` for each module package with a one-paragraph responsibility statement; `shared`
   package with `Clock` bean (UTC) and `tixrush.*` `@ConfigurationProperties` skeleton; `docs/architecture.md`
@@ -625,7 +669,35 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T009 — Unit/integration test split and MySQL test support
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T008
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T008
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: declared `maven-failsafe-plugin` only; version 3.6.1, the `integration-test`/`verify` executions and
+    `classesDirectory` come from `spring-boot-starter-parent`. Surefire and Failsafe keep their default include
+    patterns (`*Test`/`*Tests`/`Test*`/`*TestCase` vs `IT*`/`*IT`/`*ITCase`), which do not overlap, so nothing runs twice.
+    No new dependencies, no Maven profiles.
+  - `TixrushBackendApplicationTests#contextLoads` was the only test needing MySQL; moved to
+    `TixrushBackendApplicationIT` (kept `contextLoads`, added a full-context UTC `Clock` assertion).
+  - Test support in `src/test/java/.../testsupport/`: `@MySqlIntegrationTest` (`@SpringBootTest` +
+    `@ActiveProfiles("test")` + `@Import(DatabaseCleaner)`); `DatabaseCleaner` (truncates every base table of the
+    current schema except `flyway_schema_history`, discovered via `information_schema`, `FOREIGN_KEY_CHECKS` off only
+    for that connection and restored in `finally`, refuses non-`*_test_db` schemas); `TestDatabaseGuard`.
+  - **Guard design:** `TestDatabaseGuard` is an `ApplicationContextInitializer` registered for **every** Spring Boot
+    test context via test-only `src/test/resources/META-INF/spring.factories`. It adds a `BeanPostProcessor` that checks
+    the actual Hikari JDBC URL when the DataSource bean is created (before Flyway connects) and fails unless the database
+    name ends with `_test_db`; unknown DataSource types fail closed; contexts without a DataSource (unit tests, future
+    web slices) are unaffected; messages never include the JDBC URL. Chosen over a check inside the annotation only, so
+    a test that forgets the `test` profile cannot reach `tixrush_db`.
+  - `application-test.properties`, `application.properties`, Flyway and `DatasourceCredentialsCheck` unchanged.
+  - Tests added: unit — `TestDatabaseGuardTest` (11), `TestProfileDatasourceSettingsTest` (3: real property files with
+    only `DB_*` "environment" → test profile still resolves `tixrush_test_db`, missing `TEST_DB_PASSWORD` fails clearly,
+    `TEST_DB_*` override defaults); integration — `MySqlTestDatabaseIT` (2: `SELECT DATABASE()`, Flyway nothing pending
+    + V1 success), `DatabaseCleanerIT` (2: FK-linked throwaway tables emptied, Flyway history kept, FK checks restored).
+  - Automated verification by Claude: `.\mvnw.cmd test` → exit 0, Surefire only, **22 unit tests**;
+    `.\mvnw.cmd clean verify` → exit 0, **22 unit + 6 integration tests**, Flyway: `tixrush_test_db` up to date.
+    Negative checks: (a) `test` with `DB_URL`/`TEST_DB_URL` pointing at port 1 → exit 0 (no unit test connects);
+    (b) `verify` with `TEST_DB_URL` = `tixrush_db` → ITs fail at DataSource creation with "Refusing to use database
+    'tixrush_db'" before Flyway runs; (c) `verify` with blank `TEST_DB_PASSWORD` → "Database password is not configured:
+    set TEST_DB_PASSWORD ...". Env vars removed afterwards.
 - **Objective:** Reliable, repeatable MySQL integration tests (D-21).
 - **Scope:** Configure Surefire (`*Test`) and Failsafe (`*IT`) so `.\mvnw.cmd verify` runs both; a composed
   `@MySqlIntegrationTest` annotation (`@SpringBootTest`, `test` profile); a `DatabaseCleaner` test helper that
@@ -639,7 +711,38 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met; CLAUDE.md command list still accurate.
 
 #### T010 — Global error handling (ProblemDetail + error codes)
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T008
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T008
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: `spring-boot-starter-validation` (no version; Boot BOM resolves `spring-boot-validation` 4.2.1,
+    Hibernate Validator 9.1.6.Final, Jakarta Validation 3.1.1).
+  - `shared.error`: `ErrorCode` (all §5.1 codes, each with its one HTTP status; `forFrameworkStatus` for Spring MVC's
+    own exceptions); `BusinessException(ErrorCode, clientMessage)` (status from the code; rejects 5xx codes and blank
+    messages; no stack trace, as it is an expected outcome), `NotFoundException` (`NOT_FOUND`), `ConflictException`
+    (accepts only 409 codes). Nothing throws them yet outside tests.
+  - `shared.api`: `GlobalExceptionHandler` (`@RestControllerAdvice` extending `ResponseEntityExceptionHandler`) and
+    `FieldValidationError(field, message)`. Spring MVC exceptions keep Spring's fixed, safe detail texts and get a code
+    from their status. `MethodArgumentNotValidException` and `HandlerMethodValidationException` (built-in method
+    validation of `@RequestParam` etc.) → 400 `VALIDATION_FAILED`, `errors` sorted by field then message, client
+    parameter names, rejected values never echoed. Any 5xx (unexpected exception or framework 5xx) → generic
+    `INTERNAL_ERROR` detail, logged once at ERROR with stack trace in `handleExceptionInternal`. `title` is Spring's
+    default (HTTP reason phrase, as RFC 9457 recommends for `type: about:blank`); the problem kind is in `code`.
+    Every response passes `createResponseEntity`, which guarantees `code`; **T011 adds `correlationId` there.**
+  - **§5.1 changed:** added `INVALID_REQUEST` (400), `METHOD_NOT_ALLOWED` (405), `UNSUPPORTED_MEDIA_TYPE` (415), since
+    no planned code fitted malformed requests, 405 or 415, and documented every code's HTTP status (the SRS defines
+    none).
+  - Known limit (for T014): exceptions thrown in servlet filters (e.g. Spring Security) never reach the advice; the
+    security entry point / access-denied handler must write the same ProblemDetail format.
+  - Tests (unit, no database): `GlobalExceptionHandlerTest` (`@WebMvcTest` + test-only controller nested in the test
+    class, so Boot's test type filter keeps it out of other contexts; 14 cases: one and several invalid fields,
+    invalid `@RequestParam`, malformed JSON, wrong JSON value type, wrong path-variable type, 415, 405 + `Allow`,
+    unknown path, `NotFoundException`, `ConflictException`, other `BusinessException` (422), unexpected exception with
+    a SQL/JDBC-looking message (generic body + server-side stack trace asserted), `DataIntegrityViolationException`;
+    every case asserts status, `application/problem+json`, `status`/`title`/`code` and a no-leak check);
+    `ErrorCodeTest` (3, incl. a contract test of all code names); `BusinessExceptionTest` (6).
+  - Automated verification by Claude: `.\mvnw.cmd test` → exit 0, 45 unit tests; `.\mvnw.cmd clean verify` → exit 0,
+    45 unit + 6 integration tests. `GlobalExceptionHandlerTest` also passed with blank `DB_PASSWORD`/`TEST_DB_PASSWORD`
+    and unreachable database URLs (no database needed). Negative check: handler temporarily changed to put
+    `ex.getMessage()` into the 500 detail → 2 tests failed; file restored and suite re-run.
 - **Objective:** Consistent, safe error responses (D-05).
 - **Scope:** Add Bean Validation starter; `ErrorCode` enum (§5.1 initial codes as needed); `BusinessException`
   hierarchy (NotFound, Conflict, etc.); `@RestControllerAdvice` mapping validation errors (field list), malformed JSON,
@@ -651,7 +754,44 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T011 — Correlation IDs and structured logging
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T010
+- **Status:** COMPLETED (2026-12-19) — user confirmed against the running backend: `demo-123` echoed in the response
+  header; missing ID → generated UUID; invalid ID → replaced by a generated UUID; the 404 ProblemDetail's
+  `correlationId` matched its response header · **Priority:** Must · **Depends on:** T010
+- **Implementation notes (2026-12-19):**
+  - `shared.web.CorrelationIdFilter` (`OncePerRequestFilter`, `@Component`, order `HIGHEST_PRECEDENCE + 10`, i.e. after
+    character encoding and before any security/application filter; Boot registers `OncePerRequestFilter` beans for all
+    dispatcher types). It also runs on ERROR and ASYNC dispatches and then reuses the ID stored in the request
+    attribute, so `/error` responses keep the same header.
+  - **Accepted client ID:** exactly one `X-Correlation-Id` header matching `[A-Za-z0-9._-]{1,64}` (max length **64**;
+    fits UUIDs, W3C trace IDs and `demo-123`). Missing, blank, repeated, too long, or containing spaces, control
+    characters, CR/LF or other symbols → replaced by a random UUID (never truncated, echoed or logged).
+  - Selected ID → response header `X-Correlation-Id` (set before the chain, so successful, error, Actuator and other
+    servlet responses all carry it), request attribute `CorrelationIdFilter.REQUEST_ATTRIBUTE`, and **MDC key
+    `correlationId`**. MDC is removed in `finally`, or a pre-existing value restored. MDC is request-thread scoped:
+    future async/scheduled code must propagate it deliberately (not done here).
+  - `GlobalExceptionHandler#createResponseEntity` adds `correlationId` from the request attribute to every
+    ProblemDetail (same value as the header; no second ID generated; omitted if the filter did not run).
+  - Logging: `logging.pattern.correlation` inserts `[correlationId=<id>] ` into Spring Boot's default console pattern
+    (marker removed entirely outside requests). **Optional JSON console logging** uses Spring Boot's built-in
+    structured logging: `logging.structured.format.console=${LOG_STRUCTURED_FORMAT:}`; empty (default) = text;
+    `logstash`, `ecs` or `gelf` = JSON. No new dependency.
+  - Tests (unit, no database): `CorrelationIdFilterTest` (32: valid/UUID/64-char IDs kept; 21 invalid values incl.
+    blank, CR/LF, control chars, unsupported symbols, Unicode; 65 chars not truncated; repeated header; MDC set during
+    chain, removed after, removed when the chain throws, previous value restored; error dispatch reuses ID);
+    `CorrelationIdWebTest` (12, `@WebMvcTest`: header on success; supplied/generated/replacement ID in
+    ProblemDetail = header for 404, 409, 400 validation, 400 malformed JSON, 405, unknown path, 500; MDC clean between
+    requests on the reused thread; log lines during a request contain `[correlationId=...]`, ERROR log of the 500
+    contains it, lines outside requests have no marker; handler without filter omits `correlationId`);
+    `StructuredLoggingFormatTest` (2: Boot's `logstash` and `ecs` encoders write the `correlationId` MDC entry);
+    `GlobalExceptionHandlerTest` helper now also asserts `correlationId` = header for all 14 T010 cases.
+  - Automated verification by Claude: `.\mvnw.cmd test` → exit 0, **91 unit tests**; `.\mvnw.cmd clean verify` →
+    exit 0, **91 unit + 6 integration tests**. Negative checks (each reverted, files restored byte-identical): MDC
+    cleanup removed → 4 tests failed; `correlationId` no longer added by the handler → 18 tests failed.
+  - Runtime check by Claude (built jar, port 18080, `LOG_STRUCTURED_FORMAT=logstash`, `DispatcherServlet` DEBUG,
+    stopped afterwards): `/actuator/health` echoed `demo-123`; no header → UUID; `bad id!<script>` → new UUID;
+    `GET /api/v1/does-not-exist` → 404 `application/problem+json` with `"correlationId":"err-check-1"` equal to the
+    header; console output was Logstash JSON and request-time records contained `"correlationId":"demo-123"` /
+    `"err-check-1"`. The default text mode was observed in the test runs, not with the started application.
 - **Objective:** Traceability of requests (NFR-07).
 - **Scope:** Servlet filter: read `X-Correlation-Id` (validate format/length) or generate UUID; put in MDC; echo in
   response header; include in ProblemDetail `correlationId`; logging pattern includes it; optional structured (JSON)
@@ -665,7 +805,55 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T012 — CI pipeline (GitHub Actions)
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T007, T009
+- **Status:** IN PROGRESS — workflow implemented and reviewed locally (2026-12-19); **awaiting the first green GitHub
+  Actions run, confirmed by the user** · **Priority:** Must · **Depends on:** T007, T009
+- **Implementation notes (2026-12-19):**
+  - `.github/workflows/ci.yml`, workflow `CI`, triggers `push` and `pull_request` (all branches), `permissions:
+    contents: read`, concurrency group cancels superseded runs of the same branch/PR, checkout with
+    `persist-credentials: false`. Two independent jobs (no `needs`) on `ubuntu-24.04`. Official actions only:
+    `actions/checkout@v5`, `actions/setup-java@v5`, `actions/setup-node@v5`, `actions/upload-artifact@v4` (test
+    reports, only on failure).
+  - **Backend CI** (`working-directory: backend`, 30 min timeout): Temurin 21 with Maven cache (`backend/pom.xml`);
+    `mysql:8.4` service creating **only** `tixrush_test_db` (`MYSQL_DATABASE`), port 3306, health check
+    `mysqladmin ping --host=127.0.0.1` (TCP, so the image's networkless init server cannot satisfy it). A step creates
+    CI-only user `tixrush_ci`@`%` with the same privilege list as `database/local/01_create_databases_and_user.sql`,
+    on `tixrush_test_db.*` only (the image's `MYSQL_USER` was not used because it grants ALL). The local script is
+    unchanged and not run in CI (it would create `tixrush_db`). Job env: `TEST_DB_URL`
+    (`jdbc:mysql://127.0.0.1:3306/tixrush_test_db?...`), `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`;
+    no `DB_*` variables; no `backend/.env` exists in CI. Command: `chmod +x mvnw` (runner checkout only; the executable
+    bit may not be recorded from Windows; `.gitattributes` already forces LF) then
+    `./mvnw --batch-mode --no-transfer-progress verify` (Surefire + Failsafe). `TestDatabaseGuard`, Flyway and
+    Hibernate validation are unchanged and active.
+  - **Frontend CI** (`working-directory: frontend`, 20 min timeout, `NEXT_TELEMETRY_DISABLED=1`): Node 22 with npm
+    cache (`frontend/package-lock.json`); `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --run`,
+    `npm run build`. `--run` is passed to the same `npm test` script so Vitest never enters watch mode. No environment
+    variables or secrets needed (`BACKEND_API_BASE_URL` is read lazily and not imported by any page yet).
+  - All credentials are throwaway values for a disposable CI container, stated as such in the YAML header.
+  - **Local review by Claude:** YAML parsed with SnakeYAML 2.7 (from the local Maven cache; no new tool) plus 27
+    structural checks (triggers, permissions, independent jobs, runners, working directories, MySQL image/database/
+    health options, no `MYSQL_USER`, `TEST_DB_URL` → `tixrush_test_db`, no `DB_*`, `tixrush_db` absent outside comments,
+    Temurin 21 + Maven cache, `mvnw verify`, the five frontend commands in order, Node 22 + npm cache) → all passed.
+    The provisioning step was extracted, `bash -n` checked and rendered with a stubbed `docker` → the expected
+    `CREATE USER`/`GRANT ... ON tixrush_test_db.*`. Commands run locally: POSIX `./mvnw --batch-mode
+    --no-transfer-progress verify` under Git Bash → BUILD SUCCESS, 91 unit + 6 integration tests (against the local
+    `tixrush_test_db`); frontend `npm ci` → 437 packages, 0 vulnerabilities, then lint, typecheck, test (2 files, 20
+    tests), build → all exit 0.
+  - Local-run incident: the first local `npm ci` failed with EPERM because a leftover Vitest watch process locked a
+    native binary, leaving `frontend/node_modules` partly deleted. With the user's permission the three stale node
+    processes were stopped and `npm ci` re-run successfully; no project file changed.
+  - **First GitHub run (PR #2, push + pull_request):** **Backend CI green** on both events (MySQL service, health
+    check, user provisioning and `./mvnw verify` all worked on GitHub). **Frontend CI failed at Type check**:
+    `src/app/layout.tsx(21,50): error TS2304: Cannot find name 'LayoutProps'`. Cause: `LayoutProps` is a Next.js
+    route-type helper generated into `.next/types` (referenced by `next-env.d.ts`, which is git-ignored); a fresh
+    checkout has neither, so plain `tsc --noEmit` fails. Claude's local check missed it because `.next/` and
+    `next-env.d.ts` already existed from earlier builds. Reproduced locally by deleting both (same TS2304 error).
+  - **Fix:** `frontend/package.json` `typecheck` script changed from `tsc --noEmit` to
+    `next typegen && tsc --noEmit`, as the bundled Next 16 docs recommend for CI type checking
+    (`app/api-reference/cli/next.md`, `next typegen`). Workflow unchanged; local and CI commands stay identical.
+    Verified from a fresh state (no `.next/`, no `next-env.d.ts`): `npm ci`, lint, typecheck ("Types generated
+    successfully"), test (20 passed), build → all exit 0.
+  - **Still pending:** a green Frontend CI run on GitHub after the fix is pushed. Status stays IN PROGRESS until the
+    user confirms both jobs green.
 - **Objective:** Automated quality gate on push/PR (SRS §11.4).
 - **Scope:** `.github/workflows/ci.yml`: backend job (Temurin 21, Maven cache, MySQL 8.4 service, creates
   `tixrush_test_db`, `.\mvnw verify` equivalent on Linux); frontend job (Node 22, `npm ci`, lint, typecheck, test,
@@ -1664,3 +1852,10 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T004 COMPLETED (user-confirmed verification). T005 implemented, IN PROGRESS pending user verification. No other tasks changed. |
 | 2026-12-19 | T005 COMPLETED (user-confirmed verification). T006 implemented, IN PROGRESS pending user verification. §5.2 `BACKEND_API_BASE_URL` example changed to host-only `http://localhost:8080`. No other tasks changed. |
 | 2026-12-19 | T006 COMPLETED (user-confirmed verification). T007 implemented, IN PROGRESS pending user verification; Vitest config named `vitest.config.mts` (see T007 notes). No other tasks changed. |
+| 2026-12-19 | T007 COMPLETED (user-confirmed `npm test`: 2 files, 20 tests). T008 COMPLETED; added decision **D-25** (configuration properties convention). No other tasks changed. |
+| 2026-12-19 | T008 accepted by the user. T009 COMPLETED: Failsafe added; `contextLoads` moved to `TixrushBackendApplicationIT`; test-database guard registered for all Spring Boot test contexts (see T009 notes). No other tasks or decisions changed. |
+| 2026-12-19 | T009 accepted by the user (manual `test`/`verify` confirmed). T010 COMPLETED; §5.1 now lists each code's HTTP status and adds `INVALID_REQUEST`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`. No other tasks or decisions changed. |
+| 2026-12-19 | T010 accepted by the user. T011 implemented and automatically verified, IN PROGRESS pending the user's manual checks; added `LOG_STRUCTURED_FORMAT` (§5.2). No other tasks or decisions changed. |
+| 2026-12-19 | T011 COMPLETED (user's manual checks: valid ID echoed, missing/invalid ID replaced by a UUID, 404 ProblemDetail `correlationId` = header). No other tasks changed. |
+| 2026-12-19 | T012 implemented and reviewed locally; IN PROGRESS until the user confirms a green GitHub Actions run. No other tasks or decisions changed. |
+| 2026-12-19 | T012 first GitHub run: Backend CI green, Frontend CI failed (`LayoutProps` not found on a fresh checkout). Fixed the frontend `typecheck` script to run `next typegen` first (T006's script; see T012 notes). T012 stays IN PROGRESS pending a green run. |
