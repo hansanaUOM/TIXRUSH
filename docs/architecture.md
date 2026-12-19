@@ -21,7 +21,7 @@ concrete reason (SRS §6.4–6.5).
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check | Error model (T010), correlation IDs (T011), security (T014–T017), outbox (T043) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler) | Correlation IDs (T011), security (T014–T017), outbox (T043) |
 | Flyway with a comment-only baseline migration (`V1`) | Module tables, starting with `users` (T013) |
 | Actuator `health` and `info` endpoints | `/api/v1` business endpoints (first one in T015) |
 
@@ -114,9 +114,13 @@ business rules.
 | Clock | `shared.config.SharedKernelConfiguration#clock` | The application's single source of "now": `Clock.systemUTC()`. Code injects `Clock` and calls `Instant.now(clock)`, never `Instant.now()` or `new` clocks, so time is UTC (D-11) and tests can use `Clock.fixed(...)`. |
 | Configuration root | `shared.config.TixrushProperties` | Immutable record bound from `tixrush.*`. Holds only cross-cutting settings (none yet). Module settings live in records inside their module under `tixrush.<module>.*` (D-25). |
 | Datasource password check | `shared.config.DatasourceCredentialsCheck` (T004) | Fails startup with a clear message when `DB_PASSWORD` / `TEST_DB_PASSWORD` is missing, instead of a misleading MySQL "Access denied". |
+| Error codes | `shared.error.ErrorCode` (T010) | Public, stable machine-readable codes, each with exactly one HTTP status (plan §5.1). |
+| Business exceptions | `shared.error.BusinessException`, `NotFoundException`, `ConflictException` (T010) | Thrown by modules' application/domain code for expected failures; carry an `ErrorCode` and a safe client message. Modules never build HTTP error responses themselves. |
+| Global error handler | `shared.api.GlobalExceptionHandler` (T010) | Converts every exception in Spring MVC handling into `application/problem+json` with `code` (validation: `errors[{field,message}]`); unexpected errors become a generic `INTERNAL_ERROR` and are logged server-side. |
 
-Planned additions: `ErrorCode` + `ProblemDetail` exception handling (T010), correlation-ID filter (T011), the
-transactional outbox (T043) and a `PageResponse` DTO (D-04).
+Planned additions: correlation-ID filter (T011), the transactional outbox (T043) and a `PageResponse` DTO (D-04).
+Errors raised in servlet filters (Spring Security, T014) do not pass through the global handler and must write the
+same ProblemDetail format themselves.
 
 ## 6. HTTP request flow
 
@@ -141,14 +145,14 @@ sequenceDiagram
     S->>D: short transaction: conditional UPDATEs + inserts
     D-->>S: affected rows / rows
     S-->>C: result DTO or business exception
-    C-->>N: JSON, or ProblemDetail with code (T010)
+    C-->>N: JSON, or ProblemDetail with code
     N-->>B: rendered page / UI update
 ```
 
 1. The browser talks to the **Next.js** frontend. Next.js Server Components and thin Route Handlers call the backend
    over REST and attach the user's JWT (D-07, confirmed in T064). Next.js never talks to MySQL.
 2. **Servlet filters** run first: correlation ID (T011) and Spring Security JWT authentication with role rules (D-06).
-3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation, T010).
+3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation).
 4. The **application service** applies business rules and object-ownership checks, and runs a **short transaction**.
    Stock and state changes are conditional updates whose affected-row count is checked (D-13). Slow external calls,
    such as the payment provider, happen outside transactions (D-16).

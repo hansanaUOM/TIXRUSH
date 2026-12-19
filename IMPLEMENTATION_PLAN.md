@@ -191,12 +191,36 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   `POST /payments/simulated/callback` (authenticated by HMAC signature, not JWT).
 - Mutating, retry-prone endpoints (`POST /reservations`, `POST /reservations/{id}/checkout`) require an
   `Idempotency-Key` header (UUID recommended).
-- Error codes (initial set): `VALIDATION_FAILED`, `UNAUTHENTICATED`, `ACCESS_DENIED`, `NOT_FOUND`,
-  `EMAIL_ALREADY_REGISTERED`, `INVALID_CREDENTIALS`, `ACCOUNT_SUSPENDED`, `INVALID_SALE_CONFIGURATION`,
-  `INVALID_STATE_TRANSITION`, `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE`, `SOLD_OUT`,
-  `QUANTITY_LIMIT_EXCEEDED`, `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_CONFLICT`, `HOLD_EXPIRED`,
-  `RESERVATION_NOT_PAYABLE`, `PAYMENT_FAILED`, `QUEUE_TOKEN_REQUIRED`, `QUEUE_TOKEN_INVALID`, `RATE_LIMITED`,
-  `INTERNAL_ERROR`. Add new codes to the `ErrorCode` enum and this list.
+- Error codes: the `code` property of every error response, defined in `shared.error.ErrorCode` (the enum holds the
+  single code → status mapping). Constant names are a public contract: never rename or remove one; add new codes to the
+  enum, this table and `ErrorCodeTest`. Statuses for codes of future features are initial choices; the owning task may
+  refine them with a plan update.
+
+  | Code | Status | Used for |
+  |---|---|---|
+  | `VALIDATION_FAILED` | 400 | Bean Validation failure; response has `errors[{field,message}]` (T010) |
+  | `INVALID_REQUEST` | 400 | Malformed JSON, wrong value types, missing parameters, other client errors raised by Spring MVC (added T010) |
+  | `NOT_FOUND` | 404 | Unknown path or `NotFoundException` |
+  | `METHOD_NOT_ALLOWED` | 405 | HTTP method not supported by the endpoint; `Allow` header set (added T010) |
+  | `UNSUPPORTED_MEDIA_TYPE` | 415 | Request body content type not supported (added T010) |
+  | `INTERNAL_ERROR` | 500 | Any unexpected exception or 5xx; generic detail, logged server-side |
+  | `UNAUTHENTICATED` | 401 | Missing/invalid token (T014–T017) |
+  | `ACCESS_DENIED` | 403 | Role or ownership check failed |
+  | `EMAIL_ALREADY_REGISTERED` | 409 | Registration (T015) |
+  | `INVALID_CREDENTIALS` | 401 | Login (T016) |
+  | `ACCOUNT_SUSPENDED` | 403 | Login / authenticated calls by a suspended user |
+  | `INVALID_SALE_CONFIGURATION` | 422 | Well-formed but inconsistent sale data (e.g. end before start) |
+  | `INVALID_STATE_TRANSITION` | 409 | Lifecycle change not allowed from the current state |
+  | `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE` | 409 | Reservation outside the sale window / on a cancelled or closed sale |
+  | `SOLD_OUT` | 409 | Not enough available inventory |
+  | `QUANTITY_LIMIT_EXCEEDED` | 422 | Per-request or per-customer limit |
+  | `IDEMPOTENCY_KEY_REQUIRED` | 400 | Missing `Idempotency-Key` header |
+  | `IDEMPOTENCY_CONFLICT` | 409 | Same key, different payload (D-15) |
+  | `HOLD_EXPIRED` | 409 | Action on an expired hold |
+  | `RESERVATION_NOT_PAYABLE` | 409 | Checkout on a reservation in the wrong state |
+  | `PAYMENT_FAILED` | 402 | Payment attempt failed (refine in T048/T049 if needed) |
+  | `QUEUE_TOKEN_REQUIRED`, `QUEUE_TOKEN_INVALID` | 403 | Admission token missing / invalid or expired |
+  | `RATE_LIMITED` | 429 | Rate limit exceeded |
 
 ### 5.2 Configuration and environment variables
 
@@ -294,7 +318,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T007 | Frontend unit-test tooling | Must | COMPLETED |
 | T008 | Backend module skeleton and shared kernel | Must | COMPLETED |
 | T009 | Unit/integration test split and MySQL test support | Must | COMPLETED |
-| T010 | Global error handling (ProblemDetail + error codes) | Must | NOT STARTED |
+| T010 | Global error handling (ProblemDetail + error codes) | Must | COMPLETED |
 | T011 | Correlation IDs and structured logging | Must | NOT STARTED |
 | T012 | CI pipeline (GitHub Actions) | Must | NOT STARTED |
 | T013 | Users table and persistence | Must | NOT STARTED |
@@ -686,7 +710,38 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met; CLAUDE.md command list still accurate.
 
 #### T010 — Global error handling (ProblemDetail + error codes)
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T008
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T008
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: `spring-boot-starter-validation` (no version; Boot BOM resolves `spring-boot-validation` 4.2.1,
+    Hibernate Validator 9.1.6.Final, Jakarta Validation 3.1.1).
+  - `shared.error`: `ErrorCode` (all §5.1 codes, each with its one HTTP status; `forFrameworkStatus` for Spring MVC's
+    own exceptions); `BusinessException(ErrorCode, clientMessage)` (status from the code; rejects 5xx codes and blank
+    messages; no stack trace, as it is an expected outcome), `NotFoundException` (`NOT_FOUND`), `ConflictException`
+    (accepts only 409 codes). Nothing throws them yet outside tests.
+  - `shared.api`: `GlobalExceptionHandler` (`@RestControllerAdvice` extending `ResponseEntityExceptionHandler`) and
+    `FieldValidationError(field, message)`. Spring MVC exceptions keep Spring's fixed, safe detail texts and get a code
+    from their status. `MethodArgumentNotValidException` and `HandlerMethodValidationException` (built-in method
+    validation of `@RequestParam` etc.) → 400 `VALIDATION_FAILED`, `errors` sorted by field then message, client
+    parameter names, rejected values never echoed. Any 5xx (unexpected exception or framework 5xx) → generic
+    `INTERNAL_ERROR` detail, logged once at ERROR with stack trace in `handleExceptionInternal`. `title` is Spring's
+    default (HTTP reason phrase, as RFC 9457 recommends for `type: about:blank`); the problem kind is in `code`.
+    Every response passes `createResponseEntity`, which guarantees `code`; **T011 adds `correlationId` there.**
+  - **§5.1 changed:** added `INVALID_REQUEST` (400), `METHOD_NOT_ALLOWED` (405), `UNSUPPORTED_MEDIA_TYPE` (415), since
+    no planned code fitted malformed requests, 405 or 415, and documented every code's HTTP status (the SRS defines
+    none).
+  - Known limit (for T014): exceptions thrown in servlet filters (e.g. Spring Security) never reach the advice; the
+    security entry point / access-denied handler must write the same ProblemDetail format.
+  - Tests (unit, no database): `GlobalExceptionHandlerTest` (`@WebMvcTest` + test-only controller nested in the test
+    class, so Boot's test type filter keeps it out of other contexts; 14 cases: one and several invalid fields,
+    invalid `@RequestParam`, malformed JSON, wrong JSON value type, wrong path-variable type, 415, 405 + `Allow`,
+    unknown path, `NotFoundException`, `ConflictException`, other `BusinessException` (422), unexpected exception with
+    a SQL/JDBC-looking message (generic body + server-side stack trace asserted), `DataIntegrityViolationException`;
+    every case asserts status, `application/problem+json`, `status`/`title`/`code` and a no-leak check);
+    `ErrorCodeTest` (3, incl. a contract test of all code names); `BusinessExceptionTest` (6).
+  - Automated verification by Claude: `.\mvnw.cmd test` → exit 0, 45 unit tests; `.\mvnw.cmd clean verify` → exit 0,
+    45 unit + 6 integration tests. `GlobalExceptionHandlerTest` also passed with blank `DB_PASSWORD`/`TEST_DB_PASSWORD`
+    and unreachable database URLs (no database needed). Negative check: handler temporarily changed to put
+    `ex.getMessage()` into the 500 detail → 2 tests failed; file restored and suite re-run.
 - **Objective:** Consistent, safe error responses (D-05).
 - **Scope:** Add Bean Validation starter; `ErrorCode` enum (§5.1 initial codes as needed); `BusinessException`
   hierarchy (NotFound, Conflict, etc.); `@RestControllerAdvice` mapping validation errors (field list), malformed JSON,
@@ -1713,3 +1768,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T006 COMPLETED (user-confirmed verification). T007 implemented, IN PROGRESS pending user verification; Vitest config named `vitest.config.mts` (see T007 notes). No other tasks changed. |
 | 2026-12-19 | T007 COMPLETED (user-confirmed `npm test`: 2 files, 20 tests). T008 COMPLETED; added decision **D-25** (configuration properties convention). No other tasks changed. |
 | 2026-12-19 | T008 accepted by the user. T009 COMPLETED: Failsafe added; `contextLoads` moved to `TixrushBackendApplicationIT`; test-database guard registered for all Spring Boot test contexts (see T009 notes). No other tasks or decisions changed. |
+| 2026-12-19 | T009 accepted by the user (manual `test`/`verify` confirmed). T010 COMPLETED; §5.1 now lists each code's HTTP status and adds `INVALID_REQUEST`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`. No other tasks or decisions changed. |
