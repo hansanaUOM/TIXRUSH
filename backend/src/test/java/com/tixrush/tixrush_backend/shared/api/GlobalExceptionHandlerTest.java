@@ -15,6 +15,7 @@ import com.tixrush.tixrush_backend.shared.error.BusinessException;
 import com.tixrush.tixrush_backend.shared.error.ConflictException;
 import com.tixrush.tixrush_backend.shared.error.ErrorCode;
 import com.tixrush.tixrush_backend.shared.error.NotFoundException;
+import com.tixrush.tixrush_backend.shared.web.CorrelationIdFilter;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -188,7 +189,13 @@ class GlobalExceptionHandlerTest {
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(status))
                 .andExpect(jsonPath("$.title").isNotEmpty())
-                .andExpect(jsonPath("$.code").value(code.name()));
+                .andExpect(jsonPath("$.code").value(code.name()))
+                .andExpect(result -> {
+                    // T011: every problem response carries the same correlation ID as its response header.
+                    String header = result.getResponse().getHeader(CorrelationIdFilter.HEADER);
+                    assertThat(header).as("X-Correlation-Id header").isNotBlank();
+                    jsonPath("$.correlationId").value(header).match(result);
+                });
     }
 
     /** Fails if the body contains anything that looks like internal detail. */

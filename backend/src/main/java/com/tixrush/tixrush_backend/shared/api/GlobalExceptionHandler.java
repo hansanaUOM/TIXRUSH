@@ -7,6 +7,7 @@ import java.util.Map;
 
 import com.tixrush.tixrush_backend.shared.error.BusinessException;
 import com.tixrush.tixrush_backend.shared.error.ErrorCode;
+import com.tixrush.tixrush_backend.shared.web.CorrelationIdFilter;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -28,6 +29,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
@@ -47,8 +49,8 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  *       its stack trace, and nothing from it reaches the response.</li>
  * </ul>
  *
- * <p>All responses pass through {@link #createResponseEntity}, the single place where common properties are added
- * (T011 adds {@code correlationId} there).
+ * <p>All responses pass through {@link #createResponseEntity}, the single place where common properties are added:
+ * {@code code} and {@code correlationId} (T011).
  *
  * <p>Scope: only exceptions thrown inside Spring MVC handler processing reach this class. Errors raised in servlet
  * filters (e.g. Spring Security in T014) must produce ProblemDetails in their own entry points.
@@ -58,6 +60,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     public static final String CODE_PROPERTY = "code";
     public static final String ERRORS_PROPERTY = "errors";
+    public static final String CORRELATION_ID_PROPERTY = "correlationId";
 
     static final String VALIDATION_DETAIL = "One or more request values are invalid.";
     static final String INTERNAL_ERROR_DETAIL = "An unexpected error occurred. Please try again later.";
@@ -135,7 +138,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return super.handleExceptionInternal(ex, body, headers, statusCode, request);
     }
 
-    /** Single exit point: guarantees every ProblemDetail carries a {@code code}. T011 adds the correlation ID here. */
+    /**
+     * Single exit point: guarantees every ProblemDetail carries a {@code code}, and the request's correlation ID (the
+     * same value as the {@code X-Correlation-Id} response header, set by {@link CorrelationIdFilter}). No ID is
+     * generated here: if the filter did not run for this request, {@code correlationId} is simply omitted.
+     */
     @Override
     protected ResponseEntity<Object> createResponseEntity(@Nullable Object body, HttpHeaders headers,
             HttpStatusCode statusCode, WebRequest request) {
@@ -143,6 +150,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             Map<String, Object> properties = problem.getProperties();
             if (properties == null || !properties.containsKey(CODE_PROPERTY)) {
                 problem.setProperty(CODE_PROPERTY, ErrorCode.forFrameworkStatus(statusCode.value()).name());
+            }
+            if (request.getAttribute(CorrelationIdFilter.REQUEST_ATTRIBUTE,
+                    RequestAttributes.SCOPE_REQUEST) instanceof String correlationId) {
+                problem.setProperty(CORRELATION_ID_PROPERTY, correlationId);
             }
         }
         return super.createResponseEntity(body, headers, statusCode, request);

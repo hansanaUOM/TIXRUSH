@@ -21,7 +21,7 @@ concrete reason (SRS §6.4–6.5).
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler) | Correlation IDs (T011), security (T014–T017), outbox (T043) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation | Security (T014–T017), outbox (T043) |
 | Flyway with a comment-only baseline migration (`V1`) | Module tables, starting with `users` (T013) |
 | Actuator `health` and `info` endpoints | `/api/v1` business endpoints (first one in T015) |
 
@@ -31,7 +31,7 @@ No module has business code, entities, repositories or endpoints yet.
 
 | Module | Responsibility | Owns (planned tables, plan §4.1) | Boundary: does **not** |
 |---|---|---|---|
-| `shared` | Cross-cutting technical kernel: `Clock`, `tixrush.*` config root, startup checks; later errors, correlation IDs, page DTOs, outbox | `outbox_events` (T043) | contain business rules, or depend on any business module |
+| `shared` | Cross-cutting technical kernel: `Clock`, `tixrush.*` config root, startup checks, error model, correlation IDs; later page DTOs, outbox | `outbox_events` (T043) | contain business rules, or depend on any business module |
 | `identity` | Users, registration, password hashing, login/JWT, roles, account status, admin bootstrap, user management | `users` | decide access to other modules' objects (owners enforce ownership) |
 | `catalog` | Events + ticket categories, flash sales + sale products, draft → published → cancelled lifecycle, public browsing | `events`, `ticket_categories`, `flash_sales`, `sale_products` | change stock after publishing (asks `inventory` to create pools) |
 | `inventory` | Authoritative stock counters and atomic hold / release / confirm conditional updates | `inventory_pools` | know about customers, reservations, payments or sale windows |
@@ -118,7 +118,9 @@ business rules.
 | Business exceptions | `shared.error.BusinessException`, `NotFoundException`, `ConflictException` (T010) | Thrown by modules' application/domain code for expected failures; carry an `ErrorCode` and a safe client message. Modules never build HTTP error responses themselves. |
 | Global error handler | `shared.api.GlobalExceptionHandler` (T010) | Converts every exception in Spring MVC handling into `application/problem+json` with `code` (validation: `errors[{field,message}]`); unexpected errors become a generic `INTERNAL_ERROR` and are logged server-side. |
 
-Planned additions: correlation-ID filter (T011), the transactional outbox (T043) and a `PageResponse` DTO (D-04).
+| Correlation IDs | `shared.web.CorrelationIdFilter` (T011) | Every request gets an ID: a valid client `X-Correlation-Id` (`[A-Za-z0-9._-]{1,64}`, one header) or a new UUID. It is returned in the `X-Correlation-Id` response header and ProblemDetail `correlationId`, and put in MDC key `correlationId`, so log lines show `[correlationId=...]` (or a JSON field with `LOG_STRUCTURED_FORMAT`). MDC is request-thread scoped; async/scheduled work must propagate it deliberately. |
+
+Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
 Errors raised in servlet filters (Spring Security, T014) do not pass through the global handler and must write the
 same ProblemDetail format themselves.
 
@@ -138,7 +140,7 @@ sequenceDiagram
 
     B->>N: page request / form action
     N->>F: REST /api/v1/... + JWT bearer (T064)
-    F->>F: correlation ID (T011), JWT authentication + role check (T014-T017)
+    F->>F: correlation ID + MDC, JWT authentication + role check (T014-T017)
     F->>C: dispatched request
     C->>C: bind + validate DTO
     C->>S: call use case with validated input
@@ -151,7 +153,8 @@ sequenceDiagram
 
 1. The browser talks to the **Next.js** frontend. Next.js Server Components and thin Route Handlers call the backend
    over REST and attach the user's JWT (D-07, confirmed in T064). Next.js never talks to MySQL.
-2. **Servlet filters** run first: correlation ID (T011) and Spring Security JWT authentication with role rules (D-06).
+2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC) and, from T014,
+   Spring Security JWT authentication with role rules (D-06).
 3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation).
 4. The **application service** applies business rules and object-ownership checks, and runs a **short transaction**.
    Stock and state changes are conditional updates whose affected-row count is checked (D-13). Slow external calls,

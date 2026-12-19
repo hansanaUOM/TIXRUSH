@@ -232,6 +232,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `CORS_ALLOWED_ORIGINS` | backend | Comma-separated origins (default `http://localhost:3000`) | T014 |
 | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
+| `LOG_STRUCTURED_FORMAT` | backend | Optional JSON console logging (`logstash`, `ecs`, `gelf`); empty = text (default) | T011 |
 | `BACKEND_API_BASE_URL` | frontend (server-only) | Backend base address, e.g. `http://localhost:8080` (no `/api/v1`; the API client appends paths) | T006 |
 
 Example files: `backend/.env.example` and `frontend/.env.example` (committed, placeholders only). They list only
@@ -319,7 +320,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T008 | Backend module skeleton and shared kernel | Must | COMPLETED |
 | T009 | Unit/integration test split and MySQL test support | Must | COMPLETED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | COMPLETED |
-| T011 | Correlation IDs and structured logging | Must | NOT STARTED |
+| T011 | Correlation IDs and structured logging | Must | IN PROGRESS (awaiting user verification) |
 | T012 | CI pipeline (GitHub Actions) | Must | NOT STARTED |
 | T013 | Users table and persistence | Must | NOT STARTED |
 | T014 | Spring Security baseline | Must | NOT STARTED |
@@ -753,7 +754,43 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T011 — Correlation IDs and structured logging
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T010
+- **Status:** IN PROGRESS — implemented and automatically verified 2026-12-19; awaiting the user's manual checks
+  (see Manual verification) · **Priority:** Must · **Depends on:** T010
+- **Implementation notes (2026-12-19):**
+  - `shared.web.CorrelationIdFilter` (`OncePerRequestFilter`, `@Component`, order `HIGHEST_PRECEDENCE + 10`, i.e. after
+    character encoding and before any security/application filter; Boot registers `OncePerRequestFilter` beans for all
+    dispatcher types). It also runs on ERROR and ASYNC dispatches and then reuses the ID stored in the request
+    attribute, so `/error` responses keep the same header.
+  - **Accepted client ID:** exactly one `X-Correlation-Id` header matching `[A-Za-z0-9._-]{1,64}` (max length **64**;
+    fits UUIDs, W3C trace IDs and `demo-123`). Missing, blank, repeated, too long, or containing spaces, control
+    characters, CR/LF or other symbols → replaced by a random UUID (never truncated, echoed or logged).
+  - Selected ID → response header `X-Correlation-Id` (set before the chain, so successful, error, Actuator and other
+    servlet responses all carry it), request attribute `CorrelationIdFilter.REQUEST_ATTRIBUTE`, and **MDC key
+    `correlationId`**. MDC is removed in `finally`, or a pre-existing value restored. MDC is request-thread scoped:
+    future async/scheduled code must propagate it deliberately (not done here).
+  - `GlobalExceptionHandler#createResponseEntity` adds `correlationId` from the request attribute to every
+    ProblemDetail (same value as the header; no second ID generated; omitted if the filter did not run).
+  - Logging: `logging.pattern.correlation` inserts `[correlationId=<id>] ` into Spring Boot's default console pattern
+    (marker removed entirely outside requests). **Optional JSON console logging** uses Spring Boot's built-in
+    structured logging: `logging.structured.format.console=${LOG_STRUCTURED_FORMAT:}`; empty (default) = text;
+    `logstash`, `ecs` or `gelf` = JSON. No new dependency.
+  - Tests (unit, no database): `CorrelationIdFilterTest` (32: valid/UUID/64-char IDs kept; 21 invalid values incl.
+    blank, CR/LF, control chars, unsupported symbols, Unicode; 65 chars not truncated; repeated header; MDC set during
+    chain, removed after, removed when the chain throws, previous value restored; error dispatch reuses ID);
+    `CorrelationIdWebTest` (12, `@WebMvcTest`: header on success; supplied/generated/replacement ID in
+    ProblemDetail = header for 404, 409, 400 validation, 400 malformed JSON, 405, unknown path, 500; MDC clean between
+    requests on the reused thread; log lines during a request contain `[correlationId=...]`, ERROR log of the 500
+    contains it, lines outside requests have no marker; handler without filter omits `correlationId`);
+    `StructuredLoggingFormatTest` (2: Boot's `logstash` and `ecs` encoders write the `correlationId` MDC entry);
+    `GlobalExceptionHandlerTest` helper now also asserts `correlationId` = header for all 14 T010 cases.
+  - Automated verification by Claude: `.\mvnw.cmd test` → exit 0, **91 unit tests**; `.\mvnw.cmd clean verify` →
+    exit 0, **91 unit + 6 integration tests**. Negative checks (each reverted, files restored byte-identical): MDC
+    cleanup removed → 4 tests failed; `correlationId` no longer added by the handler → 18 tests failed.
+  - Runtime check by Claude (built jar, port 18080, `LOG_STRUCTURED_FORMAT=logstash`, `DispatcherServlet` DEBUG,
+    stopped afterwards): `/actuator/health` echoed `demo-123`; no header → UUID; `bad id!<script>` → new UUID;
+    `GET /api/v1/does-not-exist` → 404 `application/problem+json` with `"correlationId":"err-check-1"` equal to the
+    header; console output was Logstash JSON and request-time records contained `"correlationId":"demo-123"` /
+    `"err-check-1"`. The default text mode was observed in the test runs, not with the started application.
 - **Objective:** Traceability of requests (NFR-07).
 - **Scope:** Servlet filter: read `X-Correlation-Id` (validate format/length) or generate UUID; put in MDC; echo in
   response header; include in ProblemDetail `correlationId`; logging pattern includes it; optional structured (JSON)
@@ -1769,3 +1806,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T007 COMPLETED (user-confirmed `npm test`: 2 files, 20 tests). T008 COMPLETED; added decision **D-25** (configuration properties convention). No other tasks changed. |
 | 2026-12-19 | T008 accepted by the user. T009 COMPLETED: Failsafe added; `contextLoads` moved to `TixrushBackendApplicationIT`; test-database guard registered for all Spring Boot test contexts (see T009 notes). No other tasks or decisions changed. |
 | 2026-12-19 | T009 accepted by the user (manual `test`/`verify` confirmed). T010 COMPLETED; §5.1 now lists each code's HTTP status and adds `INVALID_REQUEST`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`. No other tasks or decisions changed. |
+| 2026-12-19 | T010 accepted by the user. T011 implemented and automatically verified, IN PROGRESS pending the user's manual checks; added `LOG_STRUCTURED_FORMAT` (§5.2). No other tasks or decisions changed. |

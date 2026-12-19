@@ -227,8 +227,15 @@ Backend variables:
 | `TEST_DB_URL` | `jdbc:mysql://localhost:3306/tixrush_test_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | Automated tests (`test` profile) | |
 | `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
 | `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
+| `LOG_STRUCTURED_FORMAT` | *(empty)* | Running application | Empty: readable text logs. `logstash`, `ecs` or `gelf`: one JSON object per log line (Spring Boot structured logging) |
 
 The backend listens on port `8080`.
+
+**Request tracing.** Every backend response carries an `X-Correlation-Id` header. A client may send its own ID
+(letters, digits, `.`, `_`, `-`, at most 64 characters, for example `demo-123`); anything else is replaced with a
+generated UUID. Error responses repeat the same ID in their `correlationId` field, and every log line written while
+handling the request shows `[correlationId=<id>]` (or a `correlationId` JSON field), so a failed request can be
+found in the logs.
 
 ### Setting up `backend/.env`
 
