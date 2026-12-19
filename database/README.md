@@ -31,7 +31,7 @@ databases are **empty**, and that is expected.
 | Item | Name | Used for |
 |---|---|---|
 | Application database | `tixrush_db` | The running backend (`DB_URL` default) |
-| Test database | `tixrush_test_db` | Automated integration tests only (configured in task T004). Tests may wipe its data. |
+| Test database | `tixrush_test_db` | Automated tests only (Spring `test` profile, `TEST_DB_*` variables; see the root README). Tests may wipe its data. |
 | Application account | `'tixrush_app'@'localhost'` | Used by the backend and the tests (`DB_USERNAME` default) |
 
 Both databases use character set `utf8mb4` with collation `utf8mb4_0900_ai_ci`.

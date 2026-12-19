@@ -286,8 +286,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T001 | Fix embedded frontend Git repository (user action) | Must | COMPLETED |
 | T002 | Repository hygiene: ignore rules and env example files | Must | COMPLETED |
 | T102 | Requirements summary document (documentation) | Should | COMPLETED |
-| T003 | Local MySQL databases and application user | Must | IN PROGRESS (awaiting user verification) |
-| T004 | Backend configuration baseline | Must | NOT STARTED |
+| T003 | Local MySQL databases and application user | Must | COMPLETED |
+| T004 | Backend configuration baseline | Must | IN PROGRESS (awaiting user verification) |
 | T005 | Flyway setup with baseline migration | Must | NOT STARTED |
 | T006 | Frontend baseline shell and configuration | Must | NOT STARTED |
 | T007 | Frontend unit-test tooling | Must | NOT STARTED |
@@ -441,8 +441,8 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Files exist and the manual check passes.
 
 #### T003 — Local MySQL databases and application user
-- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual execution and verification ·
-  **Priority:** Must · **Depends on:** T002
+- **Status:** COMPLETED (2026-12-19) — user ran the script and confirmed the manual verification matched the
+  expected results · **Priority:** Must · **Depends on:** T002
 - **Objective:** Reproducible local DB setup: `tixrush_db`, `tixrush_test_db`, user `tixrush_app`.
 - **Scope:** `database/local/01_create_databases_and_user.sql` (idempotent: `CREATE DATABASE IF NOT EXISTS ...
   CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`, `CREATE USER IF NOT EXISTS 'tixrush_app'@'localhost'` with a
@@ -454,7 +454,7 @@ exist at the time). The global definition of done (§7) applies to every task in
   later task needs another privilege, add a new numbered bootstrap script. `CREATE USER IF NOT EXISTS` does not change
   an existing account's password — documented in `database/README.md` with the explicit `ALTER USER` remedy. The
   script was **not** executed by Claude; `database/README.md` documents Workbench and `mysql.exe` methods,
-  verification and troubleshooting. Mark COMPLETED only after the user confirms the verification below.
+  verification and troubleshooting.
 - **Acceptance criteria:** Script runs twice without error; app user cannot access other schemas; no real password
   committed.
 - **Automated verification:** Not applicable — run by you against your MySQL server.
@@ -469,7 +469,25 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** You confirm step 2 output.
 
 #### T004 — Backend configuration baseline
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T003
+- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual verification (backend startup with
+  real credentials, health endpoint, passing `.\mvnw.cmd test`) · **Priority:** Must · **Depends on:** T003
+- **Implementation notes (2026-12-19):**
+  - `application.properties`: `.env` import, `hibernate.jdbc.time_zone=UTC`, `open-in-view=false`, Actuator web
+    exposure `health,info`; `ddl-auto=none` unchanged. `application-test.properties` overrides the datasource with
+    `TEST_DB_*` only (no fallback to `DB_*`). `contextLoads` uses `@ActiveProfiles("test")`.
+  - **Added `shared.config.DatasourceCredentialsCheck`** (+ 5 unit tests): Spring Boot's binder leaves an unresolved
+    `${DB_PASSWORD}` as literal text, which MySQL rejects with a misleading "Access denied (using password: YES)".
+    The check (a `BeanFactoryPostProcessor`, runs before the DataSource) fails startup with
+    `Database password is not configured: set DB_PASSWORD|TEST_DB_PASSWORD ...` when the password is missing or blank.
+    Needed for the "clear error" acceptance criterion. No dependency changes.
+  - Verified by Claude (no real credentials available): unit tests pass; without credentials both `spring-boot:run`
+    and `contextLoads` fail with the clear message; with a temporary dummy `backend/.env` (deleted afterwards) the
+    `.env` import works and Hikari's resolved URL under the `test` profile is `jdbc:mysql://localhost:3306/tixrush_test_db...`.
+    **Not verified by Claude:** successful startup, `/actuator/health` = UP, and a passing `contextLoads` — these need
+    the real password and are the user's manual checks.
+  - The first online `.\mvnw.cmd test` downloaded the JUnit platform launcher used by Surefire (already implied by the
+    existing test starters; no POM change).
+  - The guard that refuses a non-`*_test_db` test URL remains in scope of T009.
 - **Objective:** Backend starts locally with externalised config and the existing test passes against the test DB.
 - **Scope:** `spring.config.import=optional:file:.env[.properties]`; UTC settings (`hibernate.jdbc.time_zone=UTC`);
   `spring.jpa.open-in-view=false`; Actuator web exposure `health,info`; `src/test/resources/application-test.properties`
@@ -1581,3 +1599,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | Plan v1.0 created from repository inspection and SRS v1.0. |
 | 2026-12-19 | T001 marked COMPLETED (user-performed). T002 COMPLETED; scope wording refined so example files list only variables the code reads. Added documentation task **T102** (requirements summary, COMPLETED) and §5.4 Documentation. No other task scopes, dependencies or decisions changed. |
 | 2026-12-19 | T003 implemented (script + docs), status IN PROGRESS pending user verification. Scope wording changed from `GRANT ALL PRIVILEGES` to an explicit least-privilege list on the two schemas. No other tasks changed. |
+| 2026-12-19 | T003 COMPLETED (user-confirmed verification). T004 implemented, IN PROGRESS pending user verification; added a small fail-fast datasource password check (see T004 notes). No other tasks changed. |

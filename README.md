@@ -198,36 +198,61 @@ Maven does not need to be installed. The project uses the included Maven wrapper
    `mysql.exe`, replace the `CHANGE_ME` password placeholder only in the editor, and never save the script with a
    real password. The script is safe to run more than once. Note that it does not change the password of an
    existing `tixrush_app` account.
-4. **Install frontend dependencies:**
+4. **Configure the backend.** Copy `backend/.env.example` to `backend/.env` and fill in `DB_PASSWORD` and
+   `TEST_DB_PASSWORD`. See [Setting up `backend/.env`](#setting-up-backendenv).
+5. **Install frontend dependencies:**
    ```powershell
    cd frontend
    npm install
    ```
-5. **Run the backend and frontend** as described below.
+6. **Run the backend and frontend** as described below.
 
 ## Configuration and environment variables
 
 Configuration is kept out of the code, and secrets are never committed.
 
-Backend variables currently read by `backend/src/main/resources/application.properties`:
+Backend variables:
 
-| Variable | Default | Notes |
-|---|---|---|
-| `DB_URL` | `jdbc:mysql://localhost:3306/tixrush_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | JDBC URL |
-| `DB_USERNAME` | `tixrush_app` | Application database user |
-| `DB_PASSWORD` | *(none, required)* | Must be supplied. There is deliberately no fallback. |
+| Variable | Default | Used by | Notes |
+|---|---|---|---|
+| `DB_URL` | `jdbc:mysql://localhost:3306/tixrush_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | Running application | JDBC URL of the development database |
+| `DB_USERNAME` | `tixrush_app` | Running application | |
+| `DB_PASSWORD` | *(none, required)* | Running application | Startup fails with `Database password is not configured: set DB_PASSWORD ...` if it's missing or empty |
+| `TEST_DB_URL` | `jdbc:mysql://localhost:3306/tixrush_test_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | Automated tests (`test` profile) | |
+| `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
+| `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
 
 The backend listens on port `8080`.
 
-Example files with placeholders only are committed:
+### Setting up `backend/.env`
 
-- `backend/.env.example` lists the three variables above. Copy it to `backend/.env`, which Git ignores. **Note:** the
-  backend does not load `backend/.env` automatically yet; that comes with task T004. Until then, set the variables in
-  your PowerShell session as shown in [Running the backend](#running-the-backend).
-- `frontend/.env.example` is for `frontend/.env.local`, which Git ignores. The frontend reads no variables yet.
+The backend automatically reads an ignored `backend/.env` file (Java properties format, `KEY=value`, no quotes)
+through `spring.config.import=optional:file:.env[.properties]`. The path is resolved relative to the **current
+directory**, so always start the backend and run its tests from inside `backend/`. Real environment variables, such
+as `$env:DB_PASSWORD`, override values in the file.
 
-More variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, test database settings,
-`PAYMENT_CALLBACK_SECRET` and `BACKEND_API_BASE_URL` for the frontend. Each one will be added to the example files
+```powershell
+cd backend
+Copy-Item .env.example .env
+notepad .env
+```
+
+In `notepad`, fill in **`DB_PASSWORD`** and **`TEST_DB_PASSWORD`**. Both are the `tixrush_app` password you chose
+when running the database setup script. Leave the other lines unchanged unless your MySQL setup is different. Save
+and close. Git ignores `backend/.env`, so never rename it or copy it elsewhere in the repository.
+
+**Why the same account but two databases?** The `tixrush_app` account is allowed to use only `tixrush_db` and
+`tixrush_test_db` (see `database/README.md`). The running application uses `tixrush_db`. Automated tests run with the
+Spring `test` profile, which takes its settings only from the `TEST_DB_*` variables and points at `tixrush_test_db`.
+Later tests will create and delete data freely, and the separate database keeps that away from your development
+data. Tests deliberately never fall back to the `DB_*` values.
+
+### Frontend
+
+`frontend/.env.example` is for `frontend/.env.local`, which Git ignores. The frontend reads no variables yet.
+
+More variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `PAYMENT_CALLBACK_SECRET` and
+`BACKEND_API_BASE_URL` for the frontend. Each one will be added to the example files
 and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
 Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
@@ -242,25 +267,33 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
 
 ## Running the backend
 
-From PowerShell, with MySQL running and the database and user created:
+Prerequisites: the `MySQL84` service is running, the database setup script has been run, and `backend/.env` is
+filled in (see [Setting up `backend/.env`](#setting-up-backendenv)).
 
 ```powershell
 cd backend
-$env:DB_PASSWORD = '<your tixrush_app password>'   # applies to this terminal session only
 .\mvnw.cmd spring-boot:run
 ```
 
-Then, in a second terminal:
+Wait for a log line like `Tomcat started on port 8080`, then check health from a **second** terminal:
 
 ```powershell
 Invoke-RestMethod http://localhost:8080/actuator/health
 ```
 
-A working setup returns `status : UP`. If the application fails at startup with a datasource or "Access denied"
-error, check that the MySQL service is running and that the database, user and password are correct.
+Expected result: `status : UP`. The raw JSON is `{"status":"UP"}`, which you can also see by opening
+http://localhost:8080/actuator/health in a browser. Only `health` and `info` are exposed under `/actuator`. Stop the
+backend with **Ctrl+C**.
 
-> Task T004 will add support for an ignored `backend/.env` file, so you won't need to set the password in every new
-> terminal.
+### Troubleshooting backend startup
+
+| Message | Cause and fix |
+|---|---|
+| `Database password is not configured: set DB_PASSWORD in backend/.env ...` | `backend/.env` is missing, `DB_PASSWORD` is empty, or you started the backend from the wrong folder. `cd backend` first, then check the file. |
+| `Access denied for user 'tixrush_app'@'localhost' (using password: YES)` | The password in `backend/.env` doesn't match the MySQL account. Test it with `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p`. See `database/README.md` if the account was created earlier with a different password. |
+| `Communications link failure` / `Connection refused` | MySQL isn't running. Check `Get-Service MySQL84` and see `database/README.md` → Troubleshooting. |
+| `Unknown database 'tixrush_db'` | The database setup script hasn't been run. |
+| `Port 8080 was already in use` | Another backend instance is still running. Stop it, or find it with `Get-NetTCPConnection -LocalPort 8080`. |
 
 ## Running the frontend
 
@@ -279,7 +312,7 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | Runs the generated `contextLoads` test | Needs a reachable `tixrush_db` and `DB_PASSWORD`. Not yet verified. |
+| `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db` | Needs MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without it, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 
 Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
