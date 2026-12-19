@@ -841,8 +841,19 @@ exist at the time). The global definition of done (§7) applies to every task in
   - Local-run incident: the first local `npm ci` failed with EPERM because a leftover Vitest watch process locked a
     native binary, leaving `frontend/node_modules` partly deleted. With the user's permission the three stale node
     processes were stopped and `npm ci` re-run successfully; no project file changed.
-  - **Not verified:** an actual GitHub Actions run (MySQL service start, health check timing, user provisioning,
-    caches). Status stays IN PROGRESS until the user confirms both jobs green.
+  - **First GitHub run (PR #2, push + pull_request):** **Backend CI green** on both events (MySQL service, health
+    check, user provisioning and `./mvnw verify` all worked on GitHub). **Frontend CI failed at Type check**:
+    `src/app/layout.tsx(21,50): error TS2304: Cannot find name 'LayoutProps'`. Cause: `LayoutProps` is a Next.js
+    route-type helper generated into `.next/types` (referenced by `next-env.d.ts`, which is git-ignored); a fresh
+    checkout has neither, so plain `tsc --noEmit` fails. Claude's local check missed it because `.next/` and
+    `next-env.d.ts` already existed from earlier builds. Reproduced locally by deleting both (same TS2304 error).
+  - **Fix:** `frontend/package.json` `typecheck` script changed from `tsc --noEmit` to
+    `next typegen && tsc --noEmit`, as the bundled Next 16 docs recommend for CI type checking
+    (`app/api-reference/cli/next.md`, `next typegen`). Workflow unchanged; local and CI commands stay identical.
+    Verified from a fresh state (no `.next/`, no `next-env.d.ts`): `npm ci`, lint, typecheck ("Types generated
+    successfully"), test (20 passed), build → all exit 0.
+  - **Still pending:** a green Frontend CI run on GitHub after the fix is pushed. Status stays IN PROGRESS until the
+    user confirms both jobs green.
 - **Objective:** Automated quality gate on push/PR (SRS §11.4).
 - **Scope:** `.github/workflows/ci.yml`: backend job (Temurin 21, Maven cache, MySQL 8.4 service, creates
   `tixrush_test_db`, `.\mvnw verify` equivalent on Linux); frontend job (Node 22, `npm ci`, lint, typecheck, test,
@@ -1847,3 +1858,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T010 accepted by the user. T011 implemented and automatically verified, IN PROGRESS pending the user's manual checks; added `LOG_STRUCTURED_FORMAT` (§5.2). No other tasks or decisions changed. |
 | 2026-12-19 | T011 COMPLETED (user's manual checks: valid ID echoed, missing/invalid ID replaced by a UUID, 404 ProblemDetail `correlationId` = header). No other tasks changed. |
 | 2026-12-19 | T012 implemented and reviewed locally; IN PROGRESS until the user confirms a green GitHub Actions run. No other tasks or decisions changed. |
+| 2026-12-19 | T012 first GitHub run: Backend CI green, Frontend CI failed (`LayoutProps` not found on a fresh checkout). Fixed the frontend `typecheck` script to run `next typegen` first (T006's script; see T012 notes). T012 stays IN PROGRESS pending a green run. |
