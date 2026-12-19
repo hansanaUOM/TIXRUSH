@@ -1,0 +1,4 @@
+# Test classpath only (T009). Every Spring Boot test context (@SpringBootTest and slice tests) gets the
+# test-database guard, so no test can open a connection to a database whose name does not end with _test_db.
+org.springframework.context.ApplicationContextInitializer=\
+com.tixrush.tixrush_backend.testsupport.TestDatabaseGuard

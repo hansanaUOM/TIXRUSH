@@ -358,7 +358,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db`, applies Flyway migrations there, and runs Hibernate schema validation | Verified passing (6 tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (22 tests), also with the database URLs pointing to an unreachable port. |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (22 unit + 6 integration tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | TypeScript type check (`tsc --noEmit`) | Verified to pass |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -369,7 +370,8 @@ Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 - **Backend unit tests** (`*Test`), for example for the reservation state machine and validation rules.
 - **MySQL integration tests** (`*IT`, run with `.\mvnw.cmd verify`) against a dedicated local `tixrush_test_db`.
   These cover constraints, transactions and concurrency behaviour. Mocks are not used where database behaviour is
-  what's being tested.
+  what's being tested. *(Infrastructure in place since T009: `@MySqlIntegrationTest`, `DatabaseCleaner`, and a guard
+  that refuses any test database whose name does not end with `_test_db`.)*
 - **Concurrency tests**: hundreds of parallel reservation attempts against a 100-unit pool, followed by SQL
   assertions that the inventory invariant held.
 - **Failure tests**: duplicate requests, duplicate and delayed payment callbacks, payment/expiry races and restarts.

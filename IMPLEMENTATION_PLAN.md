@@ -293,7 +293,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T006 | Frontend baseline shell and configuration | Must | COMPLETED |
 | T007 | Frontend unit-test tooling | Must | COMPLETED |
 | T008 | Backend module skeleton and shared kernel | Must | COMPLETED |
-| T009 | Unit/integration test split and MySQL test support | Must | NOT STARTED |
+| T009 | Unit/integration test split and MySQL test support | Must | COMPLETED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | NOT STARTED |
 | T011 | Correlation IDs and structured logging | Must | NOT STARTED |
 | T012 | CI pipeline (GitHub Actions) | Must | NOT STARTED |
@@ -644,7 +644,35 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T009 — Unit/integration test split and MySQL test support
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T008
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T008
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: declared `maven-failsafe-plugin` only; version 3.6.1, the `integration-test`/`verify` executions and
+    `classesDirectory` come from `spring-boot-starter-parent`. Surefire and Failsafe keep their default include
+    patterns (`*Test`/`*Tests`/`Test*`/`*TestCase` vs `IT*`/`*IT`/`*ITCase`), which do not overlap, so nothing runs twice.
+    No new dependencies, no Maven profiles.
+  - `TixrushBackendApplicationTests#contextLoads` was the only test needing MySQL; moved to
+    `TixrushBackendApplicationIT` (kept `contextLoads`, added a full-context UTC `Clock` assertion).
+  - Test support in `src/test/java/.../testsupport/`: `@MySqlIntegrationTest` (`@SpringBootTest` +
+    `@ActiveProfiles("test")` + `@Import(DatabaseCleaner)`); `DatabaseCleaner` (truncates every base table of the
+    current schema except `flyway_schema_history`, discovered via `information_schema`, `FOREIGN_KEY_CHECKS` off only
+    for that connection and restored in `finally`, refuses non-`*_test_db` schemas); `TestDatabaseGuard`.
+  - **Guard design:** `TestDatabaseGuard` is an `ApplicationContextInitializer` registered for **every** Spring Boot
+    test context via test-only `src/test/resources/META-INF/spring.factories`. It adds a `BeanPostProcessor` that checks
+    the actual Hikari JDBC URL when the DataSource bean is created (before Flyway connects) and fails unless the database
+    name ends with `_test_db`; unknown DataSource types fail closed; contexts without a DataSource (unit tests, future
+    web slices) are unaffected; messages never include the JDBC URL. Chosen over a check inside the annotation only, so
+    a test that forgets the `test` profile cannot reach `tixrush_db`.
+  - `application-test.properties`, `application.properties`, Flyway and `DatasourceCredentialsCheck` unchanged.
+  - Tests added: unit — `TestDatabaseGuardTest` (11), `TestProfileDatasourceSettingsTest` (3: real property files with
+    only `DB_*` "environment" → test profile still resolves `tixrush_test_db`, missing `TEST_DB_PASSWORD` fails clearly,
+    `TEST_DB_*` override defaults); integration — `MySqlTestDatabaseIT` (2: `SELECT DATABASE()`, Flyway nothing pending
+    + V1 success), `DatabaseCleanerIT` (2: FK-linked throwaway tables emptied, Flyway history kept, FK checks restored).
+  - Automated verification by Claude: `.\mvnw.cmd test` → exit 0, Surefire only, **22 unit tests**;
+    `.\mvnw.cmd clean verify` → exit 0, **22 unit + 6 integration tests**, Flyway: `tixrush_test_db` up to date.
+    Negative checks: (a) `test` with `DB_URL`/`TEST_DB_URL` pointing at port 1 → exit 0 (no unit test connects);
+    (b) `verify` with `TEST_DB_URL` = `tixrush_db` → ITs fail at DataSource creation with "Refusing to use database
+    'tixrush_db'" before Flyway runs; (c) `verify` with blank `TEST_DB_PASSWORD` → "Database password is not configured:
+    set TEST_DB_PASSWORD ...". Env vars removed afterwards.
 - **Objective:** Reliable, repeatable MySQL integration tests (D-21).
 - **Scope:** Configure Surefire (`*Test`) and Failsafe (`*IT`) so `.\mvnw.cmd verify` runs both; a composed
   `@MySqlIntegrationTest` annotation (`@SpringBootTest`, `test` profile); a `DatabaseCleaner` test helper that
@@ -1684,3 +1712,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T005 COMPLETED (user-confirmed verification). T006 implemented, IN PROGRESS pending user verification. §5.2 `BACKEND_API_BASE_URL` example changed to host-only `http://localhost:8080`. No other tasks changed. |
 | 2026-12-19 | T006 COMPLETED (user-confirmed verification). T007 implemented, IN PROGRESS pending user verification; Vitest config named `vitest.config.mts` (see T007 notes). No other tasks changed. |
 | 2026-12-19 | T007 COMPLETED (user-confirmed `npm test`: 2 files, 20 tests). T008 COMPLETED; added decision **D-25** (configuration properties convention). No other tasks changed. |
+| 2026-12-19 | T008 accepted by the user. T009 COMPLETED: Failsafe added; `contextLoads` moved to `TixrushBackendApplicationIT`; test-database guard registered for all Spring Boot test contexts (see T009 notes). No other tasks or decisions changed. |

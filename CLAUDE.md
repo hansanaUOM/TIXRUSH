@@ -64,7 +64,9 @@ TIXRUSH/
 
 Backend (run from `backend/`):
 - Compile: `.\mvnw.cmd compile`
-- Unit + integration tests: `.\mvnw.cmd verify` (once T009 introduces the unit/IT split; before that `.\mvnw.cmd test`)
+- Unit tests only (no MySQL): `.\mvnw.cmd test` (Surefire, `*Test`)
+- Unit + MySQL integration tests: `.\mvnw.cmd verify` (Failsafe, `*IT` annotated with `@MySqlIntegrationTest`; needs
+  MySQL and `TEST_DB_PASSWORD`). Test support lives in `src/test/java/.../testsupport/`.
 - Run: `.\mvnw.cmd spring-boot:run` (needs MySQL running and `DB_PASSWORD` provided — see README)
 
 Frontend (run from `frontend/`):
