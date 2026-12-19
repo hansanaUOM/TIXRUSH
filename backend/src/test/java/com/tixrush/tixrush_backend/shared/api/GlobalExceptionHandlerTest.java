@@ -16,6 +16,7 @@ import com.tixrush.tixrush_backend.shared.error.ConflictException;
 import com.tixrush.tixrush_backend.shared.error.ErrorCode;
 import com.tixrush.tixrush_backend.shared.error.NotFoundException;
 import com.tixrush.tixrush_backend.shared.web.CorrelationIdFilter;
+import com.tixrush.tixrush_backend.shared.security.SecurityConfiguration;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -30,6 +31,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,7 +49,10 @@ import org.springframework.web.bind.annotation.RestController;
  * this class; Spring Boot's test type filter keeps it out of every other application context.
  */
 @WebMvcTest(controllers = GlobalExceptionHandlerTest.ErrorTestController.class)
-@Import(GlobalExceptionHandlerTest.ErrorTestController.class)
+// T014: the real security filter chain applies; requests run as an authenticated user, because this test is
+// about error/correlation handling, not access rules (those are covered by SecurityConfigurationWebTest).
+@Import({GlobalExceptionHandlerTest.ErrorTestController.class, SecurityConfiguration.class})
+@WithMockUser
 @ExtendWith(OutputCaptureExtension.class)
 class GlobalExceptionHandlerTest {
 

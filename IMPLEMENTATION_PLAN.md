@@ -229,7 +229,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | backend | Main database connection (`DB_PASSWORD` has no default) | existing |
 | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` | backend tests | `tixrush_test_db` connection | T004 |
 | `JWT_SECRET` | backend | HS256 signing key (≥ 32 random bytes, base64) | T016 |
-| `CORS_ALLOWED_ORIGINS` | backend | Comma-separated origins (default `http://localhost:3000`) | T014 |
+| `CORS_ALLOWED_ORIGINS` | backend | Comma-separated exact browser origins for `/api/**` (default `http://localhost:3000`; entries trimmed; `*`, paths or malformed values fail startup; set-but-empty = no cross-origin access). Bound to `tixrush.cors.allowed-origins` | T014 |
 | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
 | `LOG_STRUCTURED_FORMAT` | backend | Optional JSON console logging (`logstash`, `ecs`, `gelf`); empty = text (default) | T011 |
@@ -323,7 +323,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T011 | Correlation IDs and structured logging | Must | COMPLETED |
 | T012 | CI pipeline (GitHub Actions) | Must | COMPLETED |
 | T013 | Users table and persistence | Must | COMPLETED |
-| T014 | Spring Security baseline | Must | NOT STARTED |
+| T014 | Spring Security baseline | Must | COMPLETED |
 | T015 | Customer registration endpoint | Must | NOT STARTED |
 | T016 | Login and JWT issuance | Must | NOT STARTED |
 | T017 | JWT authentication, roles and `/users/me` | Must | NOT STARTED |
@@ -929,7 +929,71 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T014 — Spring Security baseline
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T010, T013
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T010, T013
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: `spring-boot-starter-security` and test-scoped `spring-boot-starter-security-test`, no versions
+    (Boot 4.2.1 BOM → `spring-boot-security` 4.2.1, Spring Security **7.2.1**, `spring-security-test` 7.2.1).
+  - Package `shared.security` (cross-cutting; depends on no business module):
+    - `SecurityConfiguration`: one `SecurityFilterChain` bean `apiSecurityFilterChain`. CSRF disabled (reason in the
+      class javadoc and `docs/architecture.md` §6). `STATELESS` sessions, request cache, form login, HTTP Basic and
+      logout disabled. Rules: ERROR dispatches permitted; `GET /actuator/health`; `/api/v1/auth/**` (any method);
+      `GET` only on `/api/v1/events`, `/api/v1/events/**`, `/api/v1/flash-sales`, `/api/v1/flash-sales/**`;
+      `anyRequest().authenticated()`. No role rules (T017). `/actuator/info` now requires authentication.
+    - `ProblemDetailSecurityHandler` (`AuthenticationEntryPoint` + `AccessDeniedHandler`): passes
+      `BusinessException(UNAUTHENTICATED | ACCESS_DENIED)` with a fixed generic detail to Spring MVC's
+      `handlerExceptionResolver`, so `GlobalExceptionHandler` builds the body. The format is identical by
+      construction (`title`, `status`, `detail`, `code`, `correlationId`; `type` omitted as `about:blank`; no
+      `instance`, same as all other errors). The correlation ID is the one `CorrelationIdFilter` stored. 401s add
+      `WWW-Authenticate: Bearer` (RFC 9110). Fallback (status only) if no resolver produced a body.
+    - `CorsProperties` (record, prefix `tixrush.cors`, `@DefaultValue` `http://localhost:3000`; registered by
+      `SecurityConfiguration`, so MVC slice tests that import it work): entries trimmed, scheme/host lower-cased,
+      trailing `/` removed; wildcard, path, query, user-info, non-http(s), blank entry → startup failure (D-25).
+      Empty value = no cross-origin access. Kept in `shared.security` next to its only consumer rather than in
+      `TixrushProperties` (same D-25 pattern as module records).
+    - CORS (`/api/**`): exact origins; methods `GET, HEAD, POST, PUT, PATCH, DELETE`; request headers
+      `Authorization, Content-Type, Accept, X-Correlation-Id, Idempotency-Key`; exposed `X-Correlation-Id, Location`;
+      credentials off; max-age 1 h. Disallowed origins get Spring's plain `403 Invalid CORS request` (not a
+      ProblemDetail).
+    - `PasswordEncoderConfiguration`: `new DelegatingPasswordEncoder("bcrypt", Map.of("bcrypt", new
+      BCryptPasswordEncoder()))`. Output `{bcrypt}$2a$10$…`, always **68** chars (`MAX_ENCODED_LENGTH`), within
+      `User.PASSWORD_HASH_MAX_LENGTH` = 255. Not `PasswordEncoderFactories.createDelegatingPasswordEncoder()`: in
+      7.2.1 that factory also matches `{noop}`, `{MD5}`, `{SHA-1}`, … legacy ids, which TixRush has no use for.
+  - `application.properties`: `tixrush.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:3000}` and
+    `spring.autoconfigure.exclude=org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration`.
+    Boot 4.2's condition (`MissingAlternativeUserDetailsManagerOrUserPropertiesConfigured`) would otherwise create an
+    in-memory user with a generated, logged password. `backend/.env.example` documents `CORS_ALLOWED_ORIGINS`.
+  - `GlobalExceptionHandler`: new `@ExceptionHandler({AccessDeniedException, AuthenticationException})` that rethrows,
+    so security exceptions raised during MVC handling (e.g. T017 method security) reach `ExceptionTranslationFilter`
+    → 401/403 instead of becoming a 500 via the catch-all. Javadoc updated. No other change to error handling.
+  - `CorrelationIdFilter` unchanged: order `HIGHEST_PRECEDENCE + 10`, before the security chain (Boot order -100),
+    one registration (asserted in `SecurityBaselineIT`).
+  - **Findings for later tasks:**
+    - **T015:** BCrypt (Spring Security 7.2) throws `IllegalArgumentException` for passwords **over 72 bytes**. The
+      planned "8–72 chars" validation must also limit UTF-8 bytes (e.g. 42 chars with `é` = 74 bytes is rejected).
+    - **T016/T017:** the resource-server JWT setup must keep `ProblemDetailSecurityHandler` as the entry point
+      (the resource server installs its own `BearerTokenAuthenticationEntryPoint` unless configured). Adding a
+      `JwtDecoder` bean also disables `UserDetailsServiceAutoConfiguration` by itself; the explicit exclusion stays.
+    - **P12:** `/actuator/health/liveness` and `/readiness` sub-paths are *not* public; permit them when deploying
+      with probes.
+    - `@WebMvcTest` slices do not load `@Configuration` classes: an MVC slice test must
+      `@Import(SecurityConfiguration.class)`, otherwise Boot's default security (all requests 401, form login) applies.
+  - Tests changed: `GlobalExceptionHandlerTest` and `CorrelationIdWebTest` now `@Import(SecurityConfiguration.class)`
+    and run as `@WithMockUser` (they test error/correlation handling, not access rules). No assertion was changed or
+    removed.
+  - Tests added: unit — `SecurityConfigurationWebTest` (28), `CorsConfigurationWebTest` (11), `CorsPropertiesTest`
+    (15), `PasswordEncoderConfigurationTest` (7), `identity.domain.PasswordHashColumnFitTest` (2); integration —
+    `SecurityBaselineIT` (5).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **196 unit tests** (was 133);
+    `.\mvnw.cmd clean verify` → exit 0, **196 unit + 24 integration tests** (was 19), no "Using generated security
+    password" in the full log. `clean test-compile` with `showWarnings`/`showDeprecation` → no compiler warnings. The
+    only Maven `[WARNING]`s are resolver messages about two Flyway-declared remote repositories (`prefixes.txt`, HTTP
+    401), unrelated to the code.
+  - Runtime check by Claude: packaged jar started on port 18080 against **`tixrush_test_db`** (via `DB_*` overrides;
+    `tixrush_db` not touched), then stopped. Log had no generated password. Results: `/actuator/health` → 200 `UP`
+    with `X-Correlation-Id: demo-123`; `GET /api/v1/users/me` → 401 `application/problem+json`,
+    `WWW-Authenticate: Bearer`, `code` `UNAUTHENTICATED`, `correlationId` = header `demo-401`; `POST /api/v1/events`
+    → 401; `GET /api/v1/events` → 404 `NOT_FOUND` (public, no controller yet); preflight from `http://localhost:3000`
+    → 200 with CORS headers; preflight from `https://evil.example` → 403 without CORS headers; `GET /login` → 401.
 - **Objective:** Secure-by-default API.
 - **Scope:** Security starter; stateless `SecurityFilterChain`; CSRF disabled for the bearer-token API (documented why);
   CORS from `CORS_ALLOWED_ORIGINS`; permit `/actuator/health`, `/api/v1/auth/**`, public catalogue GETs (paths
@@ -947,7 +1011,8 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Objective:** FR-01 registration.
 - **Scope:** `POST /api/v1/auth/register` {email, password, displayName}; validation (email format, password 8–72 chars,
   displayName length); role always `CUSTOMER` (ignore any client-supplied role); hashed password; 201 with user DTO
-  (no hash).
+  (no hash). *Note from T014:* the BCrypt encoder rejects passwords over 72 **bytes** (UTF-8), so the password limit
+  must also be checked in bytes; to be decided in T015.
 - **Acceptance criteria:** Duplicate email → 409 `EMAIL_ALREADY_REGISTERED` (including concurrent duplicate attempts,
   via unique constraint mapping); invalid input → 400 `VALIDATION_FAILED`; stored hash is not plaintext.
 - **Automated verification:** API IT against MySQL.
@@ -1910,3 +1975,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T012 implemented and reviewed locally; IN PROGRESS until the user confirms a green GitHub Actions run. No other tasks or decisions changed. |
 | 2026-12-19 | T012 first GitHub run: Backend CI green, Frontend CI failed (`LayoutProps` not found on a fresh checkout). Fixed the frontend `typecheck` script to run `next typegen` first (T006's script; see T012 notes). T012 stays IN PROGRESS pending a green run. |
 | 2026-12-19 | T012 COMPLETED: the user pushed the type-generation fix and confirmed both Backend CI and Frontend CI green on GitHub Actions. T013 COMPLETED: `V2__create_users.sql`, `User`/`Role`/`UserStatus`/`EmailAddress`, `UserRepository`; §4.1 `users` row refined (explicit `utf8mb4_0900_as_ci` email collation, CHECKs, column sizes). Recorded the MySQL CHECK-violation exception-translation finding (T013 notes, `docs/architecture.md` §3). No decisions changed; no other tasks changed. |
+| 2026-12-19 | T014 COMPLETED: Spring Security baseline in `shared.security` (stateless chain, public paths, CORS from `CORS_ALLOWED_ORIGINS`, 401/403 ProblemDetails via the existing `GlobalExceptionHandler`, bcrypt-only `DelegatingPasswordEncoder`); Boot's `UserDetailsServiceAutoConfiguration` excluded; §5.2 `CORS_ALLOWED_ORIGINS` row detailed. Note added to T015 (BCrypt 72-byte limit). No decisions changed. |

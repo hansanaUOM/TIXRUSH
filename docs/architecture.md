@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-19 (T013).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-19 (T014).
 
 ## 1. Style: modular monolith
 
@@ -16,12 +16,12 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T013)
+### Current implementation state (T014)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation | Security (T014–T017), outbox (T043) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014) | JWT authentication and role rules (T016–T017), outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
 | `identity.domain`: `User` entity, `Role`, `UserStatus`, `EmailAddress` value type (+ JPA converter); `identity.infrastructure.UserRepository` (T013) | Identity `application` services and `api` (T015 onwards) |
 | Actuator `health` and `info` endpoints | `/api/v1` business endpoints (first one in T015) |
@@ -138,14 +138,56 @@ business rules.
 
 | Correlation IDs | `shared.web.CorrelationIdFilter` (T011) | Every request gets an ID: a valid client `X-Correlation-Id` (`[A-Za-z0-9._-]{1,64}`, one header) or a new UUID. It is returned in the `X-Correlation-Id` response header and ProblemDetail `correlationId`, and put in MDC key `correlationId`, so log lines show `[correlationId=...]` (or a JSON field with `LOG_STRUCTURED_FORMAT`). MDC is request-thread scoped; async/scheduled work must propagate it deliberately. |
 
-Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
-Errors raised in servlet filters (Spring Security, T014) do not pass through the global handler and must write the
-same ProblemDetail format themselves.
+| Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014) | Stateless filter chain, public-path rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`. See §6. |
 
-## 6. HTTP request flow
+Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
+
+## 6. Security baseline (T014)
+
+One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) protects the whole backend.
+
+- **Secure by default.** Public: `GET /actuator/health`; any method under `/api/v1/auth/**` (registration and login,
+  T015/T016); `GET` only on `/api/v1/events`, `/api/v1/events/**`, `/api/v1/flash-sales`, `/api/v1/flash-sales/**`;
+  and servlet ERROR dispatches, so an error raised while handling an already-authorised request is rendered rather
+  than turned into a 401. **Everything else requires authentication**, including `/actuator/info`, other HTTP methods
+  on the catalogue paths, and unknown paths (unauthenticated callers get 401, not 404). Role rules come in T017.
+- **No authentication mechanism yet.** JWT bearer authentication arrives in T016/T017. Until then no real request can
+  authenticate, so every protected path answers 401.
+- **Stateless:** `SessionCreationPolicy.STATELESS`, request cache disabled, no session cookie.
+- **CSRF disabled, deliberately.** CSRF abuses credentials the browser attaches automatically (session cookies,
+  HTTP Basic). This API accepts only an explicit `Authorization: Bearer` header, which a cross-site page cannot make
+  the browser send, and it issues no cookies. If the API ever accepted cookie authentication directly, CSRF
+  protection would have to be re-enabled. The frontend's cookie (D-07) belongs to the Next.js server, which calls this
+  API with a bearer header.
+- **No Spring login of its own.** Form login, HTTP Basic and logout are disabled. Boot's
+  `UserDetailsServiceAutoConfiguration` is excluded (`spring.autoconfigure.exclude`), because it would otherwise
+  create an in-memory user and log a generated password. No default user or password exists.
+- **401/403 as ProblemDetails, with dedicated handlers.** Spring Security rejects requests inside a servlet filter,
+  before the `DispatcherServlet`, so `@RestControllerAdvice` never sees them. `ProblemDetailSecurityHandler`
+  (`AuthenticationEntryPoint` + `AccessDeniedHandler`) therefore passes a `BusinessException(UNAUTHENTICATED |
+  ACCESS_DENIED)` to Spring MVC's `HandlerExceptionResolver`, which runs `GlobalExceptionHandler`. That way the format
+  is built in one place and is identical: same fields, `code`, and the `correlationId` of `CorrelationIdFilter`. 401s
+  also carry `WWW-Authenticate: Bearer`. Detail texts are fixed and generic. `AccessDeniedException` /
+  `AuthenticationException` raised *during* MVC handling (e.g. future method security) are rethrown by
+  `GlobalExceptionHandler` so the security chain answers them, instead of becoming a 500.
+- **Filter order.** `CorrelationIdFilter` (`HIGHEST_PRECEDENCE + 10`) runs before the security filter chain (Boot's
+  default order -100), so the 401/403 already carry the request's correlation ID. No second ID is generated.
+- **CORS** applies to `/api/**`, from `tixrush.cors.allowed-origins` ← `CORS_ALLOWED_ORIGINS` (default
+  `http://localhost:3000`). Exact origins only: wildcards, paths and malformed values fail startup. No credentials.
+  Methods `GET, HEAD, POST, PUT, PATCH, DELETE`. Request headers `Authorization, Content-Type, Accept,
+  X-Correlation-Id, Idempotency-Key`. Exposed headers `X-Correlation-Id, Location`. Preflight max-age 1 h.
+  Preflights are answered by the CORS filter before authentication. Requests from disallowed origins get a plain
+  `403 Invalid CORS request` from Spring's CORS processor, not a ProblemDetail.
+- **Passwords.** `PasswordEncoderConfiguration` provides a `DelegatingPasswordEncoder` with only the `bcrypt` id.
+  Output is `{bcrypt}$2a$10$...`, always 68 characters, which fits `users.password_hash` VARCHAR(255). The factory
+  method `PasswordEncoderFactories.createDelegatingPasswordEncoder()` was not used: it also accepts legacy ids such as
+  `{noop}` (plain text) or `{MD5}` when matching. BCrypt rejects passwords over **72 bytes** (UTF-8), so registration
+  must limit bytes, not just characters.
+
+## 7. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
-yet. Only Actuator's `/actuator/health` and `/actuator/info` exist today.
+yet. Only Actuator's `/actuator/health` (public) and `/actuator/info` (authentication required) exist today.
 
 ```mermaid
 sequenceDiagram
@@ -171,8 +213,9 @@ sequenceDiagram
 
 1. The browser talks to the **Next.js** frontend. Next.js Server Components and thin Route Handlers call the backend
    over REST and attach the user's JWT (D-07, confirmed in T064). Next.js never talks to MySQL.
-2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC) and, from T014,
-   Spring Security JWT authentication with role rules (D-06).
+2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC), then the Spring
+   Security chain (T014: CORS, stateless secure-by-default rules, 401/403 ProblemDetails; JWT authentication and role
+   rules follow in T016/T017, D-06). See §6.
 3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation).
 4. The **application service** applies business rules and object-ownership checks, and runs a **short transaction**.
    Stock and state changes are conditional updates whose affected-row count is checked (D-13). Slow external calls,

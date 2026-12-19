@@ -228,6 +228,7 @@ Backend variables:
 | `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
 | `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
 | `LOG_STRUCTURED_FORMAT` | *(empty)* | Running application | Empty: readable text logs. `logstash`, `ecs` or `gelf`: one JSON object per log line (Spring Boot structured logging) |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | Running application | Comma-separated exact browser origins allowed to call `/api/**` cross-origin; spaces around entries are trimmed. Wildcards (`*`), paths and malformed values fail startup. Set but empty = no cross-origin access |
 
 The backend listens on port `8080`.
 
@@ -274,7 +275,7 @@ Copy-Item .env.example .env.local
 Git ignores `frontend/.env.local`. Restart `npm run dev` after changing it. There is deliberately no
 `NEXT_PUBLIC_` version of the backend address, so the browser never receives it directly.
 
-More backend variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS` and `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
+More backend variables are planned, including `JWT_SECRET` and `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
 and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
 Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
@@ -334,9 +335,10 @@ Wait for a log line like `Tomcat started on port 8080`, then check health from a
 Invoke-RestMethod http://localhost:8080/actuator/health
 ```
 
-Expected result: `status : UP`. The raw JSON is `{"status":"UP"}`, which you can also see by opening
-http://localhost:8080/actuator/health in a browser. Only `health` and `info` are exposed under `/actuator`. Stop the
-backend with **Ctrl+C**.
+Expected result: `status : UP`. The raw JSON contains `"status":"UP"` (observed at T014:
+`{"groups":["liveness","readiness"],"status":"UP"}`), which you can also see by opening
+http://localhost:8080/actuator/health in a browser. Only `health` and `info` are exposed under `/actuator`; since T014
+only `GET /actuator/health` is public and `/actuator/info` answers `401`. Stop the backend with **Ctrl+C**.
 
 ### Troubleshooting backend startup
 
@@ -368,8 +370,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (133 tests at T013), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (133 unit + 19 integration tests at T013) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (196 tests at T014), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (196 unit + 24 integration tests at T014) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -414,7 +416,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence done (T013); no security, registration or login yet |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; no registration, login or JWT yet |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
@@ -433,6 +435,11 @@ Task-level detail and status are in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PL
 Security principles that apply from the first feature onwards:
 
 - Passwords are hashed with Spring Security password encoders (BCrypt/Argon2).
+- **In place since T014:** the API is secure by default. Only `GET /actuator/health`, `/api/v1/auth/**` and `GET`
+  on the public catalogue paths are public; everything else returns `401` (`code: UNAUTHENTICATED`) until JWT
+  authentication exists (T016/T017). The backend is stateless (no session cookie), has no form login, HTTP Basic or
+  generated default password, and only the origins in `CORS_ALLOWED_ORIGINS` may call it cross-origin. Details:
+  [`docs/architecture.md`](docs/architecture.md) §6.
 - Secrets come from environment variables or ignored local files. Only `*.example` files are committed.
 - Authorisation, both role-level and ownership-level, is enforced on the backend. Hiding UI controls is not treated
   as security.
