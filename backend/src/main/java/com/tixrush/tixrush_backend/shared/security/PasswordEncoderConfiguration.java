@@ -34,6 +34,13 @@ public class PasswordEncoderConfiguration {
     /** {@code "{bcrypt}"} (8 characters) plus the fixed 60-character BCrypt hash. */
     public static final int MAX_ENCODED_LENGTH = 68;
 
+    /**
+     * Largest raw password the encoder accepts, in <b>UTF-8 bytes</b> (BCrypt's input limit), not characters: e.g. 37
+     * characters of {@code é} (2 bytes each) are 74 bytes and are rejected. Input validation must check this byte
+     * length before encoding (registration: {@code identity.api.PasswordLength}).
+     */
+    public static final int MAX_PASSWORD_BYTES = 72;
+
     @Bean
     PasswordEncoder passwordEncoder() {
         return new DelegatingPasswordEncoder(ENCODING_ID, Map.of(ENCODING_ID, new BCryptPasswordEncoder()));

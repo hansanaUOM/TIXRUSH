@@ -370,8 +370,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (196 tests at T014), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (196 unit + 24 integration tests at T014) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (236 tests at T015), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (236 unit + 35 integration tests at T015) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -408,7 +408,13 @@ of a change. *(Status: both jobs confirmed green on GitHub Actions, T012.)*
 The API will be versioned under `/api/v1` and will use JSON DTOs. Errors will follow RFC 9457 Problem Details with a
 machine-readable `code` (for example `SOLD_OUT`, `HOLD_EXPIRED`, `IDEMPOTENCY_CONFLICT`). The planned endpoint
 outline is in `IMPLEMENTATION_PLAN.md` §5.1. Interactive OpenAPI/Swagger UI documentation is planned (task T020),
-subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
+subject to compatibility with Spring Boot 4.2.
+
+Implemented endpoints:
+
+| Method and path | Access | Result |
+|---|---|---|
+| `POST /api/v1/auth/register` | Public | `201` `{id, email, displayName, role: "CUSTOMER", status: "ACTIVE", createdAt}`. `400 VALIDATION_FAILED` for invalid input (email format and at most 254 characters; password at least 8 characters and at most 72 **UTF-8 bytes**; display name at most 100 characters). `409 EMAIL_ALREADY_REGISTERED` if the email, ignoring case and surrounding spaces, is taken. The role is always `CUSTOMER`. |
 
 ## Roadmap and implementation status
 
@@ -416,7 +422,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; no registration, login or JWT yet |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) done; no login or JWT yet |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |

@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-19 (T014).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T015).
 
 ## 1. Style: modular monolith
 
@@ -16,17 +16,17 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T014)
+### Current implementation state (T015)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014) | JWT authentication and role rules (T016–T017), outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
-| `identity.domain`: `User` entity, `Role`, `UserStatus`, `EmailAddress` value type (+ JPA converter); `identity.infrastructure.UserRepository` (T013) | Identity `application` services and `api` (T015 onwards) |
-| Actuator `health` and `info` endpoints | `/api/v1` business endpoints (first one in T015) |
+| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService`, T015), `api` (`RegistrationController`, `POST /api/v1/auth/register`, T015) | Login/JWT (T016–T017), admin bootstrap and user management (T018–T019) |
+| Actuator `health` and `info` endpoints; the first business endpoint, registration (T015) | Further `/api/v1` endpoints |
 
-No module has endpoints or application services yet; `identity` is the only module with persistence code.
+`identity` is the only module with code; all other modules are still package skeletons.
 
 ## 2. Modules
 
@@ -53,7 +53,7 @@ Each module grows these sub-packages only when it needs them:
 
 | Sub-package | Contains | May depend on |
 |---|---|---|
-| `api` | REST controllers, request/response DTOs (Java records), input validation | own `application`; `shared` |
+| `api` | REST controllers, request/response DTOs (Java records), input validation | own `application`; read-only use of own `domain` value types, enums and constants for validation and mapping (e.g. `EmailAddress`, `User.DISPLAY_NAME_MAX_LENGTH`; never entities' state changes or repositories); `shared` |
 | `application` | Services: use cases, `@Transactional` boundaries (kept short), orchestration; the module's **public interface** for other modules | own `domain` and `infrastructure`; other modules' `application`; `shared` |
 | `domain` | Entities, enums, state machines, business rules | `shared` only |
 | `infrastructure` | Spring Data repositories, SQL, external adapters (e.g. simulated payment provider) | own `domain`; `shared` |
@@ -184,7 +184,38 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   `{noop}` (plain text) or `{MD5}` when matching. BCrypt rejects passwords over **72 bytes** (UTF-8), so registration
   must limit bytes, not just characters.
 
-## 7. HTTP request flow
+## 7. Identity: customer registration (T015)
+
+`POST /api/v1/auth/register` (public under `/api/v1/auth/**`):
+
+1. **`RegistrationController`** (`identity.api`) binds `RegisterRequest {email, password, displayName}` and validates it
+   (`@Valid`). Surrounding whitespace is stripped from `email` and `displayName`; the password is used exactly as sent.
+   Unknown JSON properties (e.g. `"role": "ADMIN"`) are not bound to anything.
+   - `email`: `@NotBlank`, `@Email`, `@StorableEmailAddress` (at most 254 characters **after** `EmailAddress`
+     normalisation, which lower-cases and can lengthen a string, e.g. `İ` → `i̇`).
+   - `password`: `@NotBlank`, `@PasswordLength`: at least **8 characters** (Unicode code points) and at most
+     **72 bytes in UTF-8**, BCrypt's input limit (`PasswordEncoderConfiguration.MAX_PASSWORD_BYTES`). The two limits
+     are different units: 72 ASCII characters are 72 bytes, but 37 `é` (37 characters) are 74 bytes and are rejected.
+     Never trimmed or truncated.
+   - `displayName`: `@NotBlank`, at most 100 characters (`User.DISPLAY_NAME_MAX_LENGTH`).
+   - Failures → `400 VALIDATION_FAILED` with `errors[{field,message}]`; the service is never called.
+2. **`UserRegistrationService.registerCustomer`** (`identity.application`, one short `@Transactional`):
+   `EmailAddress.of` → `PasswordEncoder.encode` (`{bcrypt}`, 68 chars) → `new User(..., Role.CUSTOMER,
+   Instant.now(clock))` → `saveAndFlush`. The use case has **no role parameter**, so a client cannot choose a role.
+3. **Duplicates are decided by MySQL only** (`uk_users_email`, case-insensitive on the normalised email). There is no
+   "exists?" pre-check (racy). `UserConstraintViolations.isDuplicateEmail` inspects the
+   `DataIntegrityViolationException`: Hibernate's `ConstraintViolationException` with kind `UNIQUE` and constraint
+   name `users.uk_users_email` (fallback for plain JDBC: MySQL error 1062 whose message names that key). Only that
+   case becomes `ConflictException(EMAIL_ALREADY_REGISTERED)` → `409`. A duplicate on another key is also MySQL 1062,
+   so the error code alone is not used. Any other integrity failure is rethrown → generic `500 INTERNAL_ERROR`.
+4. Response `201` `UserResponse {id, email, displayName, role, status, createdAt}`: no password, no hash, no
+   `Location` header (no user resource endpoint exists yet; `/users/me` comes in T017).
+
+Logging: the new user's id at INFO. Emails, passwords and hashes are never logged.
+Known limitation: the 409 reveals whether an email is registered (account enumeration). It is accepted by the plan's
+API contract; rate limiting of auth endpoints is planned separately (P7).
+
+## 8. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
 yet. Only Actuator's `/actuator/health` (public) and `/actuator/info` (authentication required) exist today.

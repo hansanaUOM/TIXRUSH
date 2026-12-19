@@ -324,7 +324,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T012 | CI pipeline (GitHub Actions) | Must | COMPLETED |
 | T013 | Users table and persistence | Must | COMPLETED |
 | T014 | Spring Security baseline | Must | COMPLETED |
-| T015 | Customer registration endpoint | Must | NOT STARTED |
+| T015 | Customer registration endpoint | Must | COMPLETED |
 | T016 | Login and JWT issuance | Must | NOT STARTED |
 | T017 | JWT authentication, roles and `/users/me` | Must | NOT STARTED |
 | T018 | Admin bootstrap and organiser provisioning | Must | NOT STARTED |
@@ -1007,12 +1007,59 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T015 — Customer registration endpoint
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T014
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T014
+- **Implementation notes (2026-12-20):**
+  - `identity.api`: `RegistrationController` (`POST /api/v1/auth/register`, JSON in/out, `201`); `RegisterRequest`
+    record (strips surrounding whitespace from `email` and `displayName`; password untouched; `toString` hides the
+    password); `UserResponse` `{id, email, displayName, role, status, createdAt}` (no hash, no `Location`: no user
+    resource yet); constraints `@PasswordLength` and `@StorableEmailAddress`.
+  - **Password length decision:** minimum **8 characters** counted as Unicode code points; maximum **72 bytes of
+    UTF-8** (BCrypt's input limit, `PasswordEncoderConfiguration.MAX_PASSWORD_BYTES`), *not* 72 characters. Example:
+    36 × `é` = 36 characters / 72 bytes → accepted; 37 × `é` = 37 characters / 74 bytes → `400`. Counted with
+    `String.getBytes(UTF_8)`, the same conversion BCrypt uses. Never trimmed or truncated. (Replaces the planned
+    "8–72 chars".)
+  - Email: `@NotBlank` + `@Email` on the stripped value + `@StorableEmailAddress` (≤ 254 after `EmailAddress.of`
+    normalisation; lower-casing `İ` adds a character, so `@Size` on the raw value would not be exact). Display name:
+    `@NotBlank`, `@Size(max = 100)` after stripping.
+  - `identity.application.UserRegistrationService.registerCustomer(email, password, displayName)`: one short
+    `@Transactional`; `EmailAddress.of` → existing `PasswordEncoder` → `new User(..., Role.CUSTOMER, Instant.now(clock))`
+    → `saveAndFlush`. No role parameter exists, so a client-supplied `role` cannot have any effect (Jackson ignores
+    unknown properties; verified: `"role":"ADMIN"` → `201`, stored `CUSTOMER`). Returns `RegisteredUser`
+    (application DTO); logs only the new id.
+  - **Duplicate mapping:** no pre-check. Observed chain (temporary investigation test, deleted):
+    `DataIntegrityViolationException` → Hibernate `ConstraintViolationException` (`kind=UNIQUE`,
+    `constraintName="users.uk_users_email"`, error 1062) → `SQLIntegrityConstraintViolationException`. A duplicate
+    PRIMARY key is *also* error 1062 (`users.PRIMARY`), so `identity.infrastructure.UserConstraintViolations` matches
+    the constraint **name** (table prefix stripped), with a JDBC fallback that reads the key name from MySQL's 1062
+    message. Only that case → `ConflictException(EMAIL_ALREADY_REGISTERED)` → `409`; other integrity failures are
+    rethrown → `500 INTERNAL_ERROR`. `uk_users_email` unchanged.
+  - **D-03 clarification** (`docs/architecture.md` §3): `api` may make read-only use of its own module's `domain`
+    value types, enums and constants for validation and mapping (`EmailAddress`, `User.DISPLAY_NAME_MAX_LENGTH`,
+    `Role`/`UserStatus` names); never entity state changes or repositories. Not a decision change.
+  - No changes to security configuration, `ErrorCode` (`EMAIL_ALREADY_REGISTERED` 409 already existed),
+    `GlobalExceptionHandler` or the schema.
+  - Tests: unit — `RegisterRequestValidationTest` (14: real Hibernate Validator; boundaries incl. 7 emoji = too short,
+    36/37 × `é`, 18 emoji = 72 bytes, 254/255-char email, `İ` growth, 100/101 display name, password not trimmed),
+    `RegistrationControllerTest` (19, `@WebMvcTest` + `SecurityConfiguration`, mocked service: 201 contract and
+    exactly 6 fields, extra `role`/`status`/`id` not passed on, 409 mapping, missing/blank/invalid fields each →
+    `VALIDATION_FAILED` and service never called, malformed JSON, 415, 405), `UserRegistrationServiceTest` (3),
+    `UserConstraintViolationsTest` (4). Integration — `RegistrationApiIT` (7: row created with the response's values
+    and `CUSTOMER`; hash `{bcrypt}$2a$10$…`, ≠ raw, `matches` true; response/log never contain password or hash;
+    `role: ADMIN` → stored `CUSTOMER`; 72-byte multi-byte password stored and verifiable; same email → 409 and the
+    original row unchanged; case/whitespace variants → 409; **8 concurrent registrations of case/whitespace variants
+    → exactly one 201, seven 409, one row**; 8 invalid bodies + malformed JSON → no rows),
+    `UserConstraintViolationsIT` (4: real chains for JPA and JDBC duplicate email → true; duplicate PRIMARY (1062) and
+    NOT NULL (1048) → false).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **236 unit tests** (was 196);
+    `.\mvnw.cmd clean verify` → exit 0, **236 unit + 35 integration tests** (was 24), against `tixrush_test_db`.
+    Negative checks (each file restored byte-identical, verified with `cmp`): byte check replaced by a character check
+    → 2 tests failed (the 37 × `é` request reached the service: 500 instead of 400); classifier changed to "any MySQL
+    1062" → `UserConstraintViolationsTest` failed (build stopped before the IT phase).
 - **Objective:** FR-01 registration.
 - **Scope:** `POST /api/v1/auth/register` {email, password, displayName}; validation (email format, password 8–72 chars,
   displayName length); role always `CUSTOMER` (ignore any client-supplied role); hashed password; 201 with user DTO
-  (no hash). *Note from T014:* the BCrypt encoder rejects passwords over 72 **bytes** (UTF-8), so the password limit
-  must also be checked in bytes; to be decided in T015.
+  (no hash). *Note from T014:* the BCrypt encoder rejects passwords over 72 **bytes** (UTF-8). Decided in T015: at
+  least 8 characters, at most 72 UTF-8 bytes (see notes above).
 - **Acceptance criteria:** Duplicate email → 409 `EMAIL_ALREADY_REGISTERED` (including concurrent duplicate attempts,
   via unique constraint mapping); invalid input → 400 `VALIDATION_FAILED`; stored hash is not plaintext.
 - **Automated verification:** API IT against MySQL.
@@ -1976,3 +2023,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T012 first GitHub run: Backend CI green, Frontend CI failed (`LayoutProps` not found on a fresh checkout). Fixed the frontend `typecheck` script to run `next typegen` first (T006's script; see T012 notes). T012 stays IN PROGRESS pending a green run. |
 | 2026-12-19 | T012 COMPLETED: the user pushed the type-generation fix and confirmed both Backend CI and Frontend CI green on GitHub Actions. T013 COMPLETED: `V2__create_users.sql`, `User`/`Role`/`UserStatus`/`EmailAddress`, `UserRepository`; §4.1 `users` row refined (explicit `utf8mb4_0900_as_ci` email collation, CHECKs, column sizes). Recorded the MySQL CHECK-violation exception-translation finding (T013 notes, `docs/architecture.md` §3). No decisions changed; no other tasks changed. |
 | 2026-12-19 | T014 COMPLETED: Spring Security baseline in `shared.security` (stateless chain, public paths, CORS from `CORS_ALLOWED_ORIGINS`, 401/403 ProblemDetails via the existing `GlobalExceptionHandler`, bcrypt-only `DelegatingPasswordEncoder`); Boot's `UserDetailsServiceAutoConfiguration` excluded; §5.2 `CORS_ALLOWED_ORIGINS` row detailed. Note added to T015 (BCrypt 72-byte limit). No decisions changed. |
+| 2026-12-20 | T015 COMPLETED: `POST /api/v1/auth/register` (customer only; password ≥ 8 characters and ≤ 72 UTF-8 bytes; duplicate email → 409 via `uk_users_email` name matching, also under concurrency). D-03 clarified in `docs/architecture.md` §3 (api may read own domain value types/constants). No decisions changed; no other tasks changed. |
