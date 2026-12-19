@@ -98,10 +98,10 @@ The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTA
 
 | Layer | Technology (versions as currently in the repository) |
 |---|---|
-| Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10 |
+| Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10; Vitest 5 + React Testing Library 16 (jsdom) for unit tests |
 | Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator), Maven wrapper |
 | Database | MySQL Community Server 8.4 LTS (InnoDB), Flyway 12 schema migrations |
-| Planned additions | Spring Security + JWT, Bean Validation, Vitest + React Testing Library, Playwright, k6, GitHub Actions |
+| Planned additions | Spring Security + JWT, Bean Validation, Playwright, k6, GitHub Actions |
 | Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
 
 ## Architecture
@@ -346,7 +346,7 @@ Open http://localhost:3000. It shows a placeholder home page with the TixRush na
 exist in the UI yet, and the backend doesn't need to be running. Stop the dev server with **Ctrl+C**.
 
 Other scripts: `npm run build` (production build), `npm run start` (serve the production build), `npm run lint`
-(ESLint), `npm run typecheck` (TypeScript, no output files).
+(ESLint), `npm run typecheck` (TypeScript, no output files), `npm test` (Vitest unit and component tests).
 
 ## Testing and verification
 
@@ -359,6 +359,7 @@ What exists today:
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | TypeScript type check (`tsc --noEmit`) | Verified to pass |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
+| `cd frontend; npm test` | Vitest unit and component tests (`src/**/*.test.{ts,tsx}`, jsdom). No backend or database needed. | Verified to pass (2 files, 20 tests). In an interactive terminal Vitest keeps **watching** for changes after the run; press `q` to quit. Use `npx vitest run` for a single run. |
 
 Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 
@@ -384,7 +385,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell implemented (awaiting verification); frontend test tooling pending |
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell done; frontend test tooling implemented (awaiting verification) |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |

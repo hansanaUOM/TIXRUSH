@@ -289,8 +289,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T003 | Local MySQL databases and application user | Must | COMPLETED |
 | T004 | Backend configuration baseline | Must | COMPLETED |
 | T005 | Flyway setup with baseline migration | Must | COMPLETED |
-| T006 | Frontend baseline shell and configuration | Must | IN PROGRESS (awaiting user verification) |
-| T007 | Frontend unit-test tooling | Must | NOT STARTED |
+| T006 | Frontend baseline shell and configuration | Must | COMPLETED |
+| T007 | Frontend unit-test tooling | Must | IN PROGRESS (awaiting user verification) |
 | T008 | Backend module skeleton and shared kernel | Must | NOT STARTED |
 | T009 | Unit/integration test split and MySQL test support | Must | NOT STARTED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | NOT STARTED |
@@ -532,7 +532,8 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T006 — Frontend baseline shell and configuration
-- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual browser verification ·
+- **Status:** COMPLETED (2026-12-19) — user confirmed: `npm run dev` started without errors, heading and tagline
+  shown, tab title "TixRush", correct at phone width with no horizontal scrolling ·
   **Priority:** Must · **Depends on:** T001 (so work can be committed)
 - **Implementation notes (2026-12-19):**
   - Docs read: bundled Next 16.5 guides (server/client components incl. "preventing environment poisoning",
@@ -567,7 +568,28 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T007 — Frontend unit-test tooling
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T006
+- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user running `npm test` locally ·
+  **Priority:** Must · **Depends on:** T006
+- **Implementation notes (2026-12-19):**
+  - Versions chosen for **Node 22.19** (the bundled Next 16 Vitest guide notes Vitest 5 + jsdom 31 target Node 24.15+):
+    `vitest@5.1.2` (engines `^22.12`), `vite@8.4.4` (required peer of Vitest 5 and plugin-react 6, declared
+    explicitly), `@vitejs/plugin-react@6.3.1`, `jsdom@29.1.1` (newest supporting Node 22.19; jsdom 30/31 need
+    `^22.22.2`), `@testing-library/react@16.3.3`, `@testing-library/dom@10.4.2` (required peer),
+    `@testing-library/jest-dom@8.0.0` (peer `vitest >=5 <6`). `@types/node` changed `^20` → `^22` (now 22.20.8) to
+    satisfy Vitest 5's peer range and match the actual Node 22 runtime. No runtime dependency changed.
+    `npm install` reported 0 vulnerabilities; its peer warnings about `eslint-plugin-react` vs ESLint 10 come from the
+    pre-existing `eslint-config-next` setup.
+  - Config file is **`vitest.config.mts`** (not `.ts`): as `.ts` in a non-`"type": "module"` package Vite warned that
+    ESM config loaded as CommonJS is deprecated; `.mts` matches the bundled Next.js guide. Alias `@` → `./src`;
+    `server-only` aliased to `src/test/server-only-stub.ts` for tests only (Next builds still enforce it);
+    environment `jsdom`; include `src/**/*.test.{ts,tsx}`; setup `src/test/setup.ts` (jest-dom matchers + RTL
+    `cleanup` since globals are off). `config.test.ts` runs in the `node` environment.
+  - Tests: `src/lib/config.test.ts` (16 tests) and `src/app/page.test.tsx` (4 tests; Home is a synchronous Server
+    Component, so it renders directly in jsdom — async Server Components will need E2E tests).
+  - Automated verification: `npm test` → 2 files, 20 tests passed; `npm run lint`, `npm run typecheck`,
+    `npm run build` → exit 0. Negative check: tagline assertion temporarily changed to a wrong string,
+    `npx vitest run src/app/page.test.tsx` → exit 1 (`Unable to find an element with the text: Deliberately wrong
+    tagline`, 1 failed | 3 passed); file restored byte-identical; full suite re-run → 20/20 passed.
 - **Objective:** Enable frontend unit/component tests.
 - **Scope:** Add Vitest, `@vitejs/plugin-react`, React Testing Library, jsdom (versions compatible with React 19 /
   Next 16); `vitest.config.ts` honouring the `@/*` alias; `npm test` script; first tests for `config.ts` and the
@@ -1641,3 +1663,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T003 COMPLETED (user-confirmed verification). T004 implemented, IN PROGRESS pending user verification; added a small fail-fast datasource password check (see T004 notes). No other tasks changed. |
 | 2026-12-19 | T004 COMPLETED (user-confirmed verification). T005 implemented, IN PROGRESS pending user verification. No other tasks changed. |
 | 2026-12-19 | T005 COMPLETED (user-confirmed verification). T006 implemented, IN PROGRESS pending user verification. §5.2 `BACKEND_API_BASE_URL` example changed to host-only `http://localhost:8080`. No other tasks changed. |
+| 2026-12-19 | T006 COMPLETED (user-confirmed verification). T007 implemented, IN PROGRESS pending user verification; Vitest config named `vitest.config.mts` (see T007 notes). No other tasks changed. |

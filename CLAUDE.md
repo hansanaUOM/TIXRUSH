@@ -71,7 +71,9 @@ Frontend (run from `frontend/`):
 - Dev server: `npm run dev` (http://localhost:3000)
 - Lint: `npm run lint`
 - Build: `npm run build`
-- Additional scripts (`typecheck`, `test`) are added by plan tasks; check `package.json` for what exists.
+- Typecheck: `npm run typecheck`
+- Unit/component tests: `npx vitest run` (single run; `npm test` watches in interactive terminals). Config:
+  `vitest.config.mts`; tests are `src/**/*.test.{ts,tsx}`; `server-only` is aliased to a stub in tests only.
 
 Give the user PowerShell-compatible commands (`$env:VAR = 'x'`, `Invoke-RestMethod`, `curl.exe`), never bash-only syntax.
 
