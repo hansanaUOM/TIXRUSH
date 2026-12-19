@@ -124,7 +124,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 
 | Module | Table | Key columns / constraints | Task |
 |---|---|---|---|
-| identity | `users` | `email` UNIQUE (stored lower-case), `password_hash`, `display_name`, `role`, `status` (ACTIVE/SUSPENDED), timestamps | T013 |
+| identity | `users` | `email` VARCHAR(254) `utf8mb4_0900_as_ci` UNIQUE (`uk_users_email`, case-insensitive in MySQL) + CHECK stored lower-case/trimmed, `password_hash` VARCHAR(255), `display_name` VARCHAR(100), `role` (CUSTOMER/ORGANISER/ADMIN) and `status` (ACTIVE/SUSPENDED) `ascii_bin` with CHECKs, `created_at`/`updated_at` DATETIME(6) UTC (implemented, V2) | T013 |
 | catalog | `events` | `organiser_id` FK users, `title`, `description`, `venue`, `event_starts_at`, `sale_starts_at`, `sale_ends_at`, `status` (DRAFT/PUBLISHED/CANCELLED), CHECK `sale_ends_at > sale_starts_at` | T021 |
 | catalog | `ticket_categories` | `event_id` FK, `name`, `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` > 0, `per_user_limit` > 0, UNIQUE(event_id, name) | T021 |
 | catalog | `flash_sales` | `organiser_id` FK, `title`, `description`, `sale_starts_at`, `sale_ends_at`, `status` | T024 |
@@ -321,8 +321,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T009 | Unit/integration test split and MySQL test support | Must | COMPLETED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | COMPLETED |
 | T011 | Correlation IDs and structured logging | Must | COMPLETED |
-| T012 | CI pipeline (GitHub Actions) | Must | IN PROGRESS (awaiting GitHub run) |
-| T013 | Users table and persistence | Must | NOT STARTED |
+| T012 | CI pipeline (GitHub Actions) | Must | COMPLETED |
+| T013 | Users table and persistence | Must | COMPLETED |
 | T014 | Spring Security baseline | Must | NOT STARTED |
 | T015 | Customer registration endpoint | Must | NOT STARTED |
 | T016 | Login and JWT issuance | Must | NOT STARTED |
@@ -805,8 +805,8 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T012 — CI pipeline (GitHub Actions)
-- **Status:** IN PROGRESS — workflow implemented and reviewed locally (2026-12-19); **awaiting the first green GitHub
-  Actions run, confirmed by the user** · **Priority:** Must · **Depends on:** T007, T009
+- **Status:** COMPLETED (2026-12-19) — the user pushed the Next.js type-generation fix and confirmed that **both
+  Backend CI and Frontend CI jobs passed on GitHub Actions** · **Priority:** Must · **Depends on:** T007, T009
 - **Implementation notes (2026-12-19):**
   - `.github/workflows/ci.yml`, workflow `CI`, triggers `push` and `pull_request` (all branches), `permissions:
     contents: read`, concurrency group cancels superseded runs of the same branch/PR, checkout with
@@ -852,8 +852,8 @@ exist at the time). The global definition of done (§7) applies to every task in
     (`app/api-reference/cli/next.md`, `next typegen`). Workflow unchanged; local and CI commands stay identical.
     Verified from a fresh state (no `.next/`, no `next-env.d.ts`): `npm ci`, lint, typecheck ("Types generated
     successfully"), test (20 passed), build → all exit 0.
-  - **Still pending:** a green Frontend CI run on GitHub after the fix is pushed. Status stays IN PROGRESS until the
-    user confirms both jobs green.
+  - **Closure (2026-12-19):** the user pushed the fix manually and confirmed a green GitHub Actions run with both
+    **Backend CI** and **Frontend CI** passing. T012 COMPLETED.
 - **Objective:** Automated quality gate on push/PR (SRS §11.4).
 - **Scope:** `.github/workflows/ci.yml`: backend job (Temurin 21, Maven cache, MySQL 8.4 service, creates
   `tixrush_test_db`, `.\mvnw verify` equivalent on Linux); frontend job (Node 22, `npm ci`, lint, typecheck, test,
@@ -867,7 +867,57 @@ exist at the time). The global definition of done (§7) applies to every task in
 ### P2 — Authentication and authorisation
 
 #### T013 — Users table and persistence
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T009
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T009
+- **Implementation notes (2026-12-19):**
+  - Inspected the local server before designing: MySQL 8.4.13; server and both schemas default to `utf8mb4` /
+    `utf8mb4_0900_ai_ci` (case- **and accent**-insensitive); `@@time_zone = SYSTEM` (Sri Lanka, not UTC).
+  - `V2__create_users.sql`: `id` BIGINT AUTO_INCREMENT (D-09); `email` VARCHAR(254) with **explicit**
+    `utf8mb4_0900_as_ci` (not inherited from the schema default) + `uk_users_email` UNIQUE, so MySQL itself rejects a
+    duplicate in any case, while accent-distinct addresses (`jose@` vs `josé@`) stay distinct; CHECKs
+    `ck_users_email_not_blank` and `ck_users_email_normalised` (`CAST(email AS BINARY) = CAST(LOWER(TRIM(email)) AS
+    BINARY)`, binary because a `_ci` comparison would always pass), so "stored lower-case" is DB-enforced too;
+    `password_hash` VARCHAR(255) and `display_name` VARCHAR(100), both NOT NULL + non-blank CHECKs; `role` /
+    `status` VARCHAR(20) `ascii_bin` with CHECK lists of the exact enum names (`ascii_bin` so `'customer'` is rejected);
+    `created_at` / `updated_at` DATETIME(6) NOT NULL, **no DB defaults** (they would use the non-UTC session zone),
+    CHECK `updated_at >= created_at`. No other indexes (admin listing in T019 decides its own). Table default
+    `utf8mb4_0900_ai_ci` stated explicitly.
+  - `identity.domain`: `EmailAddress` record — `of(raw)` strips (Unicode whitespace) and lower-cases with
+    `Locale.ROOT`; the canonical constructor rejects null, blank, > 254 chars and non-normalised values, so every
+    instance is normalised. `EmailAddressConverter` (JPA, in `domain` to keep `domain → infrastructure` out, D-03).
+    `User` entity: constructor `(EmailAddress, passwordHash, displayName, Role, Instant now)` → status ACTIVE,
+    `createdAt = updatedAt = now` truncated to microseconds; `changeEmail(EmailAddress, Instant now)` validates before
+    mutating and rejects `now` before `createdAt`; non-blank/length checks mirror the columns; `toString` omits hash
+    and email; no setters, no equals/hashCode override. `Role` (CUSTOMER, ORGANISER, ADMIN), `UserStatus` (ACTIVE,
+    SUSPENDED). Suspend/role-change methods deliberately not added (T018/T019).
+  - `identity.infrastructure.UserRepository` (`JpaRepository<User, Long>`): `findByEmail(EmailAddress)` — takes the
+    value type, not a `String`, so a lookup can never use a differently normalised value than the stored one.
+    No application-level duplicate check exists; the DB constraint is the guarantee (T015 must map the
+    `DataIntegrityViolationException` to `EMAIL_ALREADY_REGISTERED`).
+  - **Finding for later tasks:** Spring's JDBC exception translation maps MySQL 1062 (duplicate key) to
+    `DuplicateKeyException`, but MySQL **3819 (CHECK violated, SQLState HY000)** surfaces from `JdbcTemplate` as
+    `UncategorizedSQLException`, not `DataIntegrityViolationException`. Documented in `docs/architecture.md` §3.
+    Relevant to inventory CHECKs (D-12): rely on conditional updates (D-13), not on catching CHECK violations.
+  - No new dependencies, no Spring Security, no endpoints, no frontend changes. `DatabaseCleaner` picks up `users`
+    automatically.
+  - Tests: unit — `EmailAddressTest` (23: whitespace incl. tab/CRLF/em-space, mixed/upper case, already normalised,
+    accent preserved, Turkish default locale, null, 7 blank variants, 254 accepted/255 rejected, non-normalised
+    constructor input), `EmailAddressConverterTest` (4), `UserTest` (15: defaults, micro truncation, null/blank/length
+    checks, `changeEmail` normalisation + timestamps + rejected update leaves user unchanged, `toString` leak check).
+    Integration — `UserRepositoryIT` (13, not `@Transactional`, every save flushed/committed): save + find; stored
+    value normalised and found with `"\tALICE@example.com  "`; unknown → empty; raw `DATE_FORMAT` shows UTC
+    microsecond values; email change persisted; **different-case duplicate via JPA → `DataIntegrityViolationException`
+    with MySQL 1062 on `uk_users_email` in the cause chain, count stays 1**; changing to another user's address in
+    different case → same; plain-SQL duplicate bypassing Java → `DuplicateKeyException` 1062; **8 concurrent inserts of
+    case/whitespace variants → exactly one row**; information_schema shows `utf8mb4_0900_as_ci` + unique index;
+    accent-distinct users coexist; CHECKs reject non-normalised/blank email and wrong-case/unknown role/status (3819).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **133 unit tests** (was 91);
+    `.\mvnw.cmd clean verify` → BUILD SUCCESS, **133 unit + 19 integration tests** (was 6). Flyway applied V2 to
+    `tixrush_test_db` ("now at version v2"); Hibernate `ddl-auto=validate` passed (every IT context started).
+    `SHOW CREATE TABLE users` in `tixrush_test_db` matched the migration. `tixrush_db` is migrated to V2 the next time
+    the backend starts (not done by Claude). **Negative check:** `uk_users_email` temporarily dropped in
+    `tixrush_test_db` only (migration file untouched) → context still started and exactly the 5 uniqueness tests failed,
+    proving no application-level check masks the DB constraint; constraint restored with its original definition
+    (`SHOW INDEX` confirmed) and `.\mvnw.cmd clean verify` re-run → BUILD SUCCESS, 133 unit + 19 integration tests.
 - **Objective:** Persistent user model (FR-01).
 - **Scope:** `V2__create_users.sql` (§4.1); `User` entity, `Role` and `UserStatus` enums, repository in `identity`;
   email normalisation (trim + lower-case) in the domain.
@@ -1859,3 +1909,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T011 COMPLETED (user's manual checks: valid ID echoed, missing/invalid ID replaced by a UUID, 404 ProblemDetail `correlationId` = header). No other tasks changed. |
 | 2026-12-19 | T012 implemented and reviewed locally; IN PROGRESS until the user confirms a green GitHub Actions run. No other tasks or decisions changed. |
 | 2026-12-19 | T012 first GitHub run: Backend CI green, Frontend CI failed (`LayoutProps` not found on a fresh checkout). Fixed the frontend `typecheck` script to run `next typegen` first (T006's script; see T012 notes). T012 stays IN PROGRESS pending a green run. |
+| 2026-12-19 | T012 COMPLETED: the user pushed the type-generation fix and confirmed both Backend CI and Frontend CI green on GitHub Actions. T013 COMPLETED: `V2__create_users.sql`, `User`/`Role`/`UserStatus`/`EmailAddress`, `UserRepository`; §4.1 `users` row refined (explicit `utf8mb4_0900_as_ci` email collation, CHECKs, column sizes). Recorded the MySQL CHECK-violation exception-translation finding (T013 notes, `docs/architecture.md` §3). No decisions changed; no other tasks changed. |

@@ -291,9 +291,11 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
   edited migrations with a checksum validation error.
 - **Hibernate only validates** (`spring.jpa.hibernate.ddl-auto=validate`). It checks that entities match the
   Flyway-created tables and never creates or alters anything.
-- **Current state:** the only migration is `V1__baseline.sql`. It is intentionally comment-only and creates no
-  objects. It establishes the migration baseline before any domain tables exist. Application tables arrive in later
-  tasks, starting with the users table in T013. Until then, each database contains only `flyway_schema_history`.
+- **Current state:** two migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
+  `V2__create_users.sql` (T013) creates the `users` table: email unique **case-insensitively** in MySQL itself
+  (explicit `utf8mb4_0900_as_ci` collation on the column, plus a CHECK that the stored email is lower-case and
+  trimmed), CHECK constraints for role and status, and UTC `DATETIME(6)` timestamps. Further tables arrive with later
+  tasks.
 - Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
 
 ### Checking the migration history
@@ -311,8 +313,9 @@ FROM tixrush_test_db.flyway_schema_history
 ORDER BY installed_rank;
 ```
 
-Each should return one row: `version = 1`, `description = baseline`, `type = SQL`, `script = V1__baseline.sql`,
-`success = 1`. The backend log also shows `Successfully applied 1 migration to schema ...` the first time, and
+Each should return two rows, both with `type = SQL` and `success = 1`: version `1` (`baseline`,
+`V1__baseline.sql`) and version `2` (`create users`, `V2__create_users.sql`). When a database receives new
+migrations, the backend log shows `Successfully applied ... migration(s) to schema ...`, and
 `Schema ... is up to date. No migration necessary.` after that.
 
 ## Running the backend
@@ -365,8 +368,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (45 tests), also with the database URLs pointing to an unreachable port. |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (45 unit + 6 integration tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (133 tests at T013), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (133 unit + 19 integration tests at T013) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -396,7 +399,7 @@ Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 | **Frontend CI** | Node 22: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --run`, `npm run build` |
 
 The checks mirror the local commands above. A green run in the repository's **Actions** tab is the final verification
-of a change. *(Status: workflow added; its first GitHub run has not been confirmed yet.)*
+of a change. *(Status: both jobs confirmed green on GitHub Actions, T012.)*
 
 ## API documentation
 
@@ -410,8 +413,8 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 | Phase | Focus | Status |
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
-| P1 | Backend architecture, test infrastructure, error handling, CI | In progress: module skeleton, test infrastructure, error handling and correlation IDs done; CI workflow added, awaiting its first GitHub run |
-| P2 | Authentication and authorisation | Not started |
+| P1 | Backend architecture, test infrastructure, error handling, CI | Done |
+| P2 | Authentication and authorisation | In progress: users table and persistence done (T013); no security, registration or login yet |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |

@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-19 (T008).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-19 (T013).
 
 ## 1. Style: modular monolith
 
@@ -16,16 +16,17 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T008)
+### Current implementation state (T013)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation | Security (T014–T017), outbox (T043) |
-| Flyway with a comment-only baseline migration (`V1`) | Module tables, starting with `users` (T013) |
+| Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
+| `identity.domain`: `User` entity, `Role`, `UserStatus`, `EmailAddress` value type (+ JPA converter); `identity.infrastructure.UserRepository` (T013) | Identity `application` services and `api` (T015 onwards) |
 | Actuator `health` and `info` endpoints | `/api/v1` business endpoints (first one in T015) |
 
-No module has business code, entities, repositories or endpoints yet.
+No module has endpoints or application services yet; `identity` is the only module with persistence code.
 
 ## 2. Modules
 
@@ -62,6 +63,23 @@ Rules:
 - Request flow inside a module is `api → application → domain`, with `infrastructure` providing persistence.
 - Controllers contain no business logic and never call repositories.
 - JPA entities never leave the backend: the API exposes DTOs only (D-04).
+
+Persistence conventions (established in T013, `identity`):
+
+- Entities live in `domain` and carry their JPA mapping annotations; a JPA `AttributeConverter` for a domain value
+  type (e.g. `EmailAddressConverter`) lives next to that type in `domain`, so `domain` never depends on
+  `infrastructure`. Entities enforce their invariants in constructors/methods; the database enforces the same rules
+  again with NOT NULL, UNIQUE and CHECK constraints (the database is the final authority, e.g. for uniqueness).
+- Timestamps: the caller passes `Instant.now(clock)` from the injected UTC `Clock`; the entity truncates to
+  microseconds (the precision of `DATETIME(6)`). Migrations give timestamp columns **no** `DEFAULT CURRENT_TIMESTAMP`
+  (it would use the MySQL session time zone, which is not UTC on the local server).
+- Text columns whose comparison semantics matter declare their collation explicitly in the migration instead of
+  inheriting the schema default (e.g. `users.email` `utf8mb4_0900_as_ci`; enum-name columns `ascii_bin`).
+- Exception translation: a unique-key violation (MySQL 1062) becomes `DuplicateKeyException` /
+  `DataIntegrityViolationException`. A **CHECK** violation (MySQL 3819, SQLState `HY000`) is **not** classified as a
+  data-integrity error by Spring's JDBC translation: `JdbcTemplate` throws `UncategorizedSQLException`. Code that must
+  react to a specific CHECK violation should inspect the MySQL error code, or better, prevent it with a conditional
+  update (D-13).
 
 ## 4. Dependencies between modules
 

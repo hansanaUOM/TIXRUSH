@@ -1,0 +1,121 @@
+package com.tixrush.tixrush_backend.identity.domain;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class UserTest {
+
+    private static final String HASH = "{bcrypt}$2a$10$0123456789012345678901uabcdefghijklmnopqrstuvwxyzABCDE";
+    private static final Instant NOW = Instant.parse("2026-12-19T10:15:30.123456Z");
+    private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+
+    private static User newUser() {
+        return new User(EmailAddress.of("Alice@Example.com"), HASH, "Alice", Role.CUSTOMER, Instant.now(CLOCK));
+    }
+
+    @Test
+    void newUserIsActiveWithEqualCreatedAndUpdatedTimestamps() {
+        User user = newUser();
+
+        assertThat(user.getId()).isNull();
+        assertThat(user.getEmail().value()).isEqualTo("alice@example.com");
+        assertThat(user.getPasswordHash()).isEqualTo(HASH);
+        assertThat(user.getDisplayName()).isEqualTo("Alice");
+        assertThat(user.getRole()).isEqualTo(Role.CUSTOMER);
+        assertThat(user.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        assertThat(user.getCreatedAt()).isEqualTo(NOW);
+        assertThat(user.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void timestampsAreTruncatedToTheMicrosecondPrecisionOfTheColumns() {
+        User user = new User(EmailAddress.of("a@x.org"), HASH, "A", Role.ADMIN,
+                Instant.parse("2026-12-19T10:15:30.123456789Z"));
+
+        assertThat(user.getCreatedAt()).isEqualTo(Instant.parse("2026-12-19T10:15:30.123456Z"));
+        assertThat(user.getUpdatedAt()).isEqualTo(user.getCreatedAt());
+    }
+
+    @Test
+    void rejectsMissingEmailRoleOrTime() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new User(null, HASH, "A", Role.CUSTOMER, NOW))
+                .withMessageContaining("email");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new User(EmailAddress.of("a@x.org"), HASH, "A", null, NOW))
+                .withMessageContaining("role");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new User(EmailAddress.of("a@x.org"), HASH, "A", Role.CUSTOMER, null))
+                .withMessageContaining("now");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   ", "\t"})
+    void rejectsBlankPasswordHash(String hash) {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new User(EmailAddress.of("a@x.org"), hash, "A", Role.CUSTOMER, NOW))
+                .withMessageContaining("passwordHash");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   ", "\t"})
+    void rejectsBlankDisplayName(String name) {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new User(EmailAddress.of("a@x.org"), HASH, name, Role.CUSTOMER, NOW))
+                .withMessageContaining("displayName");
+    }
+
+    @Test
+    void enforcesColumnLengths() {
+        EmailAddress email = EmailAddress.of("a@x.org");
+        String maxName = "n".repeat(User.DISPLAY_NAME_MAX_LENGTH);
+        String maxHash = "h".repeat(User.PASSWORD_HASH_MAX_LENGTH);
+
+        assertThat(new User(email, maxHash, maxName, Role.CUSTOMER, NOW).getDisplayName()).hasSize(100);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new User(email, HASH, maxName + "n", Role.CUSTOMER, NOW))
+                .withMessageContaining("displayName");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new User(email, maxHash + "h", "A", Role.CUSTOMER, NOW))
+                .withMessageContaining("passwordHash");
+    }
+
+    @Test
+    void changeEmailStoresTheNormalisedAddressAndUpdatesOnlyUpdatedAt() {
+        User user = newUser();
+        Instant later = NOW.plusSeconds(60);
+
+        user.changeEmail(EmailAddress.of("  NEW.Alice@Example.com "), later);
+
+        assertThat(user.getEmail().value()).isEqualTo("new.alice@example.com");
+        assertThat(user.getCreatedAt()).isEqualTo(NOW);
+        assertThat(user.getUpdatedAt()).isEqualTo(later);
+    }
+
+    @Test
+    void changeEmailRejectsNullAndTimeBeforeCreation() {
+        User user = newUser();
+
+        assertThatIllegalArgumentException().isThrownBy(() -> user.changeEmail(null, NOW));
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> user.changeEmail(EmailAddress.of("b@x.org"), NOW.minusNanos(1000)))
+                .withMessageContaining("before createdAt");
+        assertThat(user.getEmail().value()).isEqualTo("alice@example.com");
+        assertThat(user.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void toStringNeverContainsThePasswordHashOrEmail() {
+        assertThat(newUser().toString()).doesNotContain(HASH).doesNotContain("alice@example.com");
+    }
+}
