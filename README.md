@@ -384,7 +384,19 @@ Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 - **Failure tests**: duplicate requests, duplicate and delayed payment callbacks, payment/expiry races and restarts.
 - **Frontend tests**: Vitest and React Testing Library, plus Playwright for end-to-end flows.
 - **Load tests**: k6, with results recorded only as actually measured.
-- **CI**: GitHub Actions running backend and frontend checks.
+- **CI**: GitHub Actions running backend and frontend checks (see below).
+
+### Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request, as two independent jobs:
+
+| Job | What it runs |
+|---|---|
+| **Backend CI** | Java 21 (Temurin), `./mvnw verify`: all unit tests, then the MySQL integration tests against a temporary MySQL 8.4 service container that contains only `tixrush_test_db` and a CI-only, least-privilege user (throwaway credentials, no real secrets) |
+| **Frontend CI** | Node 22: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --run`, `npm run build` |
+
+The checks mirror the local commands above. A green run in the repository's **Actions** tab is the final verification
+of a change. *(Status: workflow added; its first GitHub run has not been confirmed yet.)*
 
 ## API documentation
 
@@ -398,7 +410,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 | Phase | Focus | Status |
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
-| P1 | Backend architecture, test infrastructure, error handling, CI | In progress: module skeleton and shared kernel done |
+| P1 | Backend architecture, test infrastructure, error handling, CI | In progress: module skeleton, test infrastructure, error handling and correlation IDs done; CI workflow added, awaiting its first GitHub run |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |

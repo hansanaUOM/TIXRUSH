@@ -1,0 +1,140 @@
+# TixRush continuous integration (T012, SRS §11.4).
+#
+# Runs the same checks as local development on every push and pull request, in two independent jobs:
+#   Backend CI  -> ./mvnw verify   (Surefire unit tests + Failsafe MySQL integration tests, see README "Testing")
+#   Frontend CI -> npm ci, lint, typecheck, test, build
+#
+# Every credential in this file is a THROWAWAY value for a disposable MySQL container that exists only for the
+# duration of one CI job. None of them is a secret or is used anywhere else. Real credentials never belong here.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Read-only token: the workflow only checks out code and runs tests.
+permissions:
+  contents: read
+
+# A newer push to the same branch / pull request cancels the older, still-running check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          # Throwaway root password, CI container only. (The env context is not available here, hence the literal;
+          # keep it equal to MYSQL_ROOT_PASSWORD below.)
+          MYSQL_ROOT_PASSWORD: ci-root-throwaway
+          # Creates ONLY the test database. tixrush_db (development) never exists in CI.
+          MYSQL_DATABASE: tixrush_test_db
+        ports:
+          - 3306:3306
+        # Ping over TCP: the image's temporary initialisation server runs without networking, so the job only
+        # starts once the final server (with tixrush_test_db created) accepts connections.
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+
+    env:
+      MYSQL_ROOT_PASSWORD: ci-root-throwaway
+      # Read by src/test/resources/application-test.properties (test profile). No DB_* variables are set, and the
+      # test-database guard (testsupport.TestDatabaseGuard) still refuses any schema not ending in _test_db.
+      TEST_DB_URL: jdbc:mysql://127.0.0.1:3306/tixrush_test_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      TEST_DB_USERNAME: tixrush_ci
+      TEST_DB_PASSWORD: ci-test-throwaway
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21 (Temurin) with Maven cache
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      # Same privileges as database/local/01_create_databases_and_user.sql, but only on tixrush_test_db and for a
+      # CI-only account. Host '%' because the tests connect through the container's published port.
+      - name: Create least-privilege CI database user
+        run: |
+          docker exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "${{ job.services.mysql.id }}" mysql --user=root <<SQL
+          CREATE USER '${TEST_DB_USERNAME}'@'%' IDENTIFIED BY '${TEST_DB_PASSWORD}';
+          GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW
+            ON tixrush_test_db.* TO '${TEST_DB_USERNAME}'@'%';
+          SQL
+
+      # Linux equivalent of `.\mvnw.cmd verify`. chmod only affects the runner's checkout (the executable bit may
+      # not be recorded when the repository is maintained on Windows).
+      - name: Run unit and MySQL integration tests (mvnw verify)
+        run: |
+          chmod +x mvnw
+          ./mvnw --batch-mode --no-transfer-progress verify
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  frontend:
+    name: Frontend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22 with npm cache
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      # "npm test" runs Vitest; --run forces a single run (never watch mode), whatever the terminal type.
+      - name: Unit and component tests
+        run: npm test -- --run
+
+      - name: Production build
+        run: npm run build

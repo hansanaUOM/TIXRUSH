@@ -320,8 +320,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T008 | Backend module skeleton and shared kernel | Must | COMPLETED |
 | T009 | Unit/integration test split and MySQL test support | Must | COMPLETED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | COMPLETED |
-| T011 | Correlation IDs and structured logging | Must | IN PROGRESS (awaiting user verification) |
-| T012 | CI pipeline (GitHub Actions) | Must | NOT STARTED |
+| T011 | Correlation IDs and structured logging | Must | COMPLETED |
+| T012 | CI pipeline (GitHub Actions) | Must | IN PROGRESS (awaiting GitHub run) |
 | T013 | Users table and persistence | Must | NOT STARTED |
 | T014 | Spring Security baseline | Must | NOT STARTED |
 | T015 | Customer registration endpoint | Must | NOT STARTED |
@@ -754,8 +754,9 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T011 — Correlation IDs and structured logging
-- **Status:** IN PROGRESS — implemented and automatically verified 2026-12-19; awaiting the user's manual checks
-  (see Manual verification) · **Priority:** Must · **Depends on:** T010
+- **Status:** COMPLETED (2026-12-19) — user confirmed against the running backend: `demo-123` echoed in the response
+  header; missing ID → generated UUID; invalid ID → replaced by a generated UUID; the 404 ProblemDetail's
+  `correlationId` matched its response header · **Priority:** Must · **Depends on:** T010
 - **Implementation notes (2026-12-19):**
   - `shared.web.CorrelationIdFilter` (`OncePerRequestFilter`, `@Component`, order `HIGHEST_PRECEDENCE + 10`, i.e. after
     character encoding and before any security/application filter; Boot registers `OncePerRequestFilter` beans for all
@@ -804,7 +805,44 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T012 — CI pipeline (GitHub Actions)
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T007, T009
+- **Status:** IN PROGRESS — workflow implemented and reviewed locally (2026-12-19); **awaiting the first green GitHub
+  Actions run, confirmed by the user** · **Priority:** Must · **Depends on:** T007, T009
+- **Implementation notes (2026-12-19):**
+  - `.github/workflows/ci.yml`, workflow `CI`, triggers `push` and `pull_request` (all branches), `permissions:
+    contents: read`, concurrency group cancels superseded runs of the same branch/PR, checkout with
+    `persist-credentials: false`. Two independent jobs (no `needs`) on `ubuntu-24.04`. Official actions only:
+    `actions/checkout@v5`, `actions/setup-java@v5`, `actions/setup-node@v5`, `actions/upload-artifact@v4` (test
+    reports, only on failure).
+  - **Backend CI** (`working-directory: backend`, 30 min timeout): Temurin 21 with Maven cache (`backend/pom.xml`);
+    `mysql:8.4` service creating **only** `tixrush_test_db` (`MYSQL_DATABASE`), port 3306, health check
+    `mysqladmin ping --host=127.0.0.1` (TCP, so the image's networkless init server cannot satisfy it). A step creates
+    CI-only user `tixrush_ci`@`%` with the same privilege list as `database/local/01_create_databases_and_user.sql`,
+    on `tixrush_test_db.*` only (the image's `MYSQL_USER` was not used because it grants ALL). The local script is
+    unchanged and not run in CI (it would create `tixrush_db`). Job env: `TEST_DB_URL`
+    (`jdbc:mysql://127.0.0.1:3306/tixrush_test_db?...`), `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`;
+    no `DB_*` variables; no `backend/.env` exists in CI. Command: `chmod +x mvnw` (runner checkout only; the executable
+    bit may not be recorded from Windows; `.gitattributes` already forces LF) then
+    `./mvnw --batch-mode --no-transfer-progress verify` (Surefire + Failsafe). `TestDatabaseGuard`, Flyway and
+    Hibernate validation are unchanged and active.
+  - **Frontend CI** (`working-directory: frontend`, 20 min timeout, `NEXT_TELEMETRY_DISABLED=1`): Node 22 with npm
+    cache (`frontend/package-lock.json`); `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --run`,
+    `npm run build`. `--run` is passed to the same `npm test` script so Vitest never enters watch mode. No environment
+    variables or secrets needed (`BACKEND_API_BASE_URL` is read lazily and not imported by any page yet).
+  - All credentials are throwaway values for a disposable CI container, stated as such in the YAML header.
+  - **Local review by Claude:** YAML parsed with SnakeYAML 2.7 (from the local Maven cache; no new tool) plus 27
+    structural checks (triggers, permissions, independent jobs, runners, working directories, MySQL image/database/
+    health options, no `MYSQL_USER`, `TEST_DB_URL` → `tixrush_test_db`, no `DB_*`, `tixrush_db` absent outside comments,
+    Temurin 21 + Maven cache, `mvnw verify`, the five frontend commands in order, Node 22 + npm cache) → all passed.
+    The provisioning step was extracted, `bash -n` checked and rendered with a stubbed `docker` → the expected
+    `CREATE USER`/`GRANT ... ON tixrush_test_db.*`. Commands run locally: POSIX `./mvnw --batch-mode
+    --no-transfer-progress verify` under Git Bash → BUILD SUCCESS, 91 unit + 6 integration tests (against the local
+    `tixrush_test_db`); frontend `npm ci` → 437 packages, 0 vulnerabilities, then lint, typecheck, test (2 files, 20
+    tests), build → all exit 0.
+  - Local-run incident: the first local `npm ci` failed with EPERM because a leftover Vitest watch process locked a
+    native binary, leaving `frontend/node_modules` partly deleted. With the user's permission the three stale node
+    processes were stopped and `npm ci` re-run successfully; no project file changed.
+  - **Not verified:** an actual GitHub Actions run (MySQL service start, health check timing, user provisioning,
+    caches). Status stays IN PROGRESS until the user confirms both jobs green.
 - **Objective:** Automated quality gate on push/PR (SRS §11.4).
 - **Scope:** `.github/workflows/ci.yml`: backend job (Temurin 21, Maven cache, MySQL 8.4 service, creates
   `tixrush_test_db`, `.\mvnw verify` equivalent on Linux); frontend job (Node 22, `npm ci`, lint, typecheck, test,
@@ -1807,3 +1845,5 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T008 accepted by the user. T009 COMPLETED: Failsafe added; `contextLoads` moved to `TixrushBackendApplicationIT`; test-database guard registered for all Spring Boot test contexts (see T009 notes). No other tasks or decisions changed. |
 | 2026-12-19 | T009 accepted by the user (manual `test`/`verify` confirmed). T010 COMPLETED; §5.1 now lists each code's HTTP status and adds `INVALID_REQUEST`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`. No other tasks or decisions changed. |
 | 2026-12-19 | T010 accepted by the user. T011 implemented and automatically verified, IN PROGRESS pending the user's manual checks; added `LOG_STRUCTURED_FORMAT` (§5.2). No other tasks or decisions changed. |
+| 2026-12-19 | T011 COMPLETED (user's manual checks: valid ID echoed, missing/invalid ID replaced by a UUID, 404 ProblemDetail `correlationId` = header). No other tasks changed. |
+| 2026-12-19 | T012 implemented and reviewed locally; IN PROGRESS until the user confirms a green GitHub Actions run. No other tasks or decisions changed. |
