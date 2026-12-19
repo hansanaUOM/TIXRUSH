@@ -149,7 +149,7 @@ Current layout:
 ```
 TIXRUSH/
 ├── backend/                 Spring Boot application (package com.tixrush.tixrush_backend)
-│   ├── src/main/java/...    Application code (currently only the generated entry point)
+│   ├── src/main/java/...    Application code: one package per module (structure only so far) + shared kernel
 │   ├── src/main/resources/  application.properties; db/migration/ holds Flyway migrations
 │   ├── src/test/java/...    Tests
 │   ├── pom.xml
@@ -168,8 +168,11 @@ TIXRUSH/
 └── README.md
 ```
 
-Planned backend modules (packages under `com.tixrush.tixrush_backend`): `shared`, `identity`, `catalog`,
-`inventory`, `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`.
+Backend module packages under `com.tixrush.tixrush_backend`: `shared`, `identity`, `catalog`, `inventory`,
+`reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. Each package currently contains
+only a `package-info.java` describing its responsibility; `shared` also holds the shared kernel (UTC `Clock` bean,
+`tixrush.*` configuration root, datasource password check). Module boundaries and dependency rules are documented in
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Prerequisites
 
@@ -385,8 +388,8 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell done; frontend test tooling implemented (awaiting verification) |
-| P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
+| P1 | Backend architecture, test infrastructure, error handling, CI | In progress: module skeleton and shared kernel done |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |

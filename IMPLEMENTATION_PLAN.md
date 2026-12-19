@@ -114,6 +114,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | D-22 | Backend local secrets come from environment variables or an **ignored** `backend/.env` file imported with `spring.config.import=optional:file:.env[.properties]`. Frontend uses `.env.local` (ignored). Only `*.example` files are committed. | Accepted (set up in T002/T004) | Windows-friendly, keeps secrets out of Git. |
 | D-23 | Observability: Actuator (health, info; metrics secured), Spring Boot structured console logging, `X-Correlation-Id` header + MDC; Micrometer custom metrics (Should). | Accepted | NFR-07. |
 | D-24 | Docker, Compose, hosting deferred to P12. CI uses GitHub-hosted runners (a MySQL service in CI is not local Docker usage). | Accepted | User decision. |
+| D-25 | Configuration properties: immutable `@ConfigurationProperties` records. `shared.config.TixrushProperties` (prefix `tixrush`) holds only cross-cutting settings; each module binds its own record from `tixrush.<module>.*` (e.g. `tixrush.reservation.hold-duration`) and registers it in its own configuration. Defaults live in the record; invalid values fail startup. Secrets never go in these records. | Accepted (T008) | Keeps module settings with their owner, so `shared` never depends on a business module (D-03). |
 
 ---
 
@@ -290,8 +291,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T004 | Backend configuration baseline | Must | COMPLETED |
 | T005 | Flyway setup with baseline migration | Must | COMPLETED |
 | T006 | Frontend baseline shell and configuration | Must | COMPLETED |
-| T007 | Frontend unit-test tooling | Must | IN PROGRESS (awaiting user verification) |
-| T008 | Backend module skeleton and shared kernel | Must | NOT STARTED |
+| T007 | Frontend unit-test tooling | Must | COMPLETED |
+| T008 | Backend module skeleton and shared kernel | Must | COMPLETED |
 | T009 | Unit/integration test split and MySQL test support | Must | NOT STARTED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | NOT STARTED |
 | T011 | Correlation IDs and structured logging | Must | NOT STARTED |
@@ -568,7 +569,7 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T007 — Frontend unit-test tooling
-- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user running `npm test` locally ·
+- **Status:** COMPLETED (2026-12-19) — user confirmed: `npm test` → 2 test files passed, 20 tests passed ·
   **Priority:** Must · **Depends on:** T006
 - **Implementation notes (2026-12-19):**
   - Versions chosen for **Node 22.19** (the bundled Next 16 Vitest guide notes Vitest 5 + jsdom 31 target Node 24.15+):
@@ -614,7 +615,25 @@ exist at the time). The global definition of done (§7) applies to every task in
 ### P1 — Backend architecture and API foundation
 
 #### T008 — Backend module skeleton and shared kernel
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T005
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T005
+- **Implementation notes (2026-12-19):**
+  - `package-info.java` (responsibility + boundary paragraph) for all 11 D-01 module packages: `shared`, `identity`,
+    `catalog`, `inventory`, `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. No
+    sub-packages or placeholder classes; sub-packages appear with each module's first code (D-03).
+  - `shared.config.SharedKernelConfiguration`: `Clock` bean = `Clock.systemUTC()` (single source of "now"; tests use
+    `Clock.fixed` or replace the bean) and `@EnableConfigurationProperties(TixrushProperties.class)`.
+    `shared.config.TixrushProperties`: immutable record bound from `tixrush`, **no components yet** — no cross-cutting
+    setting exists; per-module settings convention recorded as **D-25**. No `@Validated` yet: the Bean Validation
+    starter arrives in T010.
+  - `shared.config.DatasourceCredentialsCheck` (T004) and its tests unchanged.
+  - `docs/architecture.md` created (module table, in-module layering, allowed/prohibited and intended dependency
+    directions, shared kernel, request flow; planned parts marked with their task IDs). README project structure,
+    module list and roadmap updated.
+  - No dependency, property, migration or database setting changed.
+  - Automated verification: `.\mvnw.cmd test` → BUILD SUCCESS, 9 tests, 0 failures (5 `DatasourceCredentialsCheckTest`,
+    3 new `SharedKernelConfigurationTest` using `ApplicationContextRunner` — no database — and `contextLoads`, which
+    as before needs MySQL + `TEST_DB_PASSWORD`). Negative check: bean temporarily changed to
+    `Clock.systemDefaultZone()` → test failed (`expected: Z but was: Asia/Colombo`); file restored and suite re-run.
 - **Objective:** Make module boundaries (D-01/D-03) concrete before features arrive.
 - **Scope:** `package-info.java` for each module package with a one-paragraph responsibility statement; `shared`
   package with `Clock` bean (UTC) and `tixrush.*` `@ConfigurationProperties` skeleton; `docs/architecture.md`
@@ -1664,3 +1683,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T004 COMPLETED (user-confirmed verification). T005 implemented, IN PROGRESS pending user verification. No other tasks changed. |
 | 2026-12-19 | T005 COMPLETED (user-confirmed verification). T006 implemented, IN PROGRESS pending user verification. §5.2 `BACKEND_API_BASE_URL` example changed to host-only `http://localhost:8080`. No other tasks changed. |
 | 2026-12-19 | T006 COMPLETED (user-confirmed verification). T007 implemented, IN PROGRESS pending user verification; Vitest config named `vitest.config.mts` (see T007 notes). No other tasks changed. |
+| 2026-12-19 | T007 COMPLETED (user-confirmed `npm test`: 2 files, 20 tests). T008 COMPLETED; added decision **D-25** (configuration properties convention). No other tasks changed. |
