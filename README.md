@@ -98,10 +98,10 @@ The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTA
 
 | Layer | Technology (versions as currently in the repository) |
 |---|---|
-| Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10 |
+| Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10; Vitest 5 + React Testing Library 16 (jsdom) for unit tests |
 | Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator), Maven wrapper |
-| Database | MySQL Community Server 8.4 LTS (InnoDB) |
-| Planned additions | Spring Security + JWT, Bean Validation, Flyway, Vitest + React Testing Library, Playwright, k6, GitHub Actions |
+| Database | MySQL Community Server 8.4 LTS (InnoDB), Flyway 12 schema migrations |
+| Planned additions | Spring Security + JWT, Bean Validation, Playwright, k6, GitHub Actions |
 | Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
 
 ## Architecture
@@ -150,15 +150,18 @@ Current layout:
 TIXRUSH/
 ├── backend/                 Spring Boot application (package com.tixrush.tixrush_backend)
 │   ├── src/main/java/...    Application code (currently only the generated entry point)
-│   ├── src/main/resources/  application.properties (Flyway migrations will live in db/migration)
+│   ├── src/main/resources/  application.properties; db/migration/ holds Flyway migrations
 │   ├── src/test/java/...    Tests
 │   ├── pom.xml
 │   └── mvnw, mvnw.cmd       Maven wrapper
 ├── frontend/                Next.js application
-│   ├── src/app/             App Router routes (currently the generated starter page)
-│   ├── public/
+│   ├── src/app/             App Router routes and layouts (currently a placeholder home page)
+│   ├── src/components/      Reusable UI components shared across features (empty for now)
+│   ├── src/features/        Feature-specific components and logic (empty for now)
+│   ├── src/lib/             Shared utilities and configuration (config.ts: server-only settings)
+│   ├── public/              Static assets
 │   └── package.json
-├── database/                Local database bootstrap scripts (see database/README.md; scripts planned in T003)
+├── database/                Local database bootstrap scripts (local/01_create_databases_and_user.sql; see database/README.md)
 ├── docs/                    SRS PDF, requirements summary (requirements-summary.md), engineering docs
 ├── CLAUDE.md                Instructions for the AI coding assistant used in this project
 ├── IMPLEMENTATION_PLAN.md   Roadmap, decisions, task status
@@ -191,72 +194,146 @@ Maven does not need to be installed. The project uses the included Maven wrapper
    Get-Service MySQL84
    ```
    If an older `MySQL80` service is also installed, keep it stopped. Both use port 3306.
-3. **Create the databases and the application user.** The intended names are database `tixrush_db`, test
-   database `tixrush_test_db` and user `tixrush_app`. A setup script is planned in task T003. Until it exists, create
-   them manually in MySQL Workbench.
-4. **Install frontend dependencies:**
+3. **Create the databases and the application user.** Run
+   [`database/local/01_create_databases_and_user.sql`](database/local/01_create_databases_and_user.sql) as `root`.
+   It creates `tixrush_db`, the test database `tixrush_test_db`, and the user `tixrush_app`, which can access only
+   those two databases. Follow [`database/README.md`](database/README.md) step by step: use MySQL Workbench or
+   `mysql.exe`, replace the `CHANGE_ME` password placeholder only in the editor, and never save the script with a
+   real password. The script is safe to run more than once. Note that it does not change the password of an
+   existing `tixrush_app` account.
+4. **Configure the backend.** Copy `backend/.env.example` to `backend/.env` and fill in `DB_PASSWORD` and
+   `TEST_DB_PASSWORD`. See [Setting up `backend/.env`](#setting-up-backendenv).
+5. **Install frontend dependencies:**
    ```powershell
    cd frontend
    npm install
    ```
-5. **Run the backend and frontend** as described below.
+6. **Run the backend and frontend** as described below.
 
 ## Configuration and environment variables
 
 Configuration is kept out of the code, and secrets are never committed.
 
-Backend variables currently read by `backend/src/main/resources/application.properties`:
+Backend variables:
 
-| Variable | Default | Notes |
-|---|---|---|
-| `DB_URL` | `jdbc:mysql://localhost:3306/tixrush_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | JDBC URL |
-| `DB_USERNAME` | `tixrush_app` | Application database user |
-| `DB_PASSWORD` | *(none, required)* | Must be supplied. There is deliberately no fallback. |
+| Variable | Default | Used by | Notes |
+|---|---|---|---|
+| `DB_URL` | `jdbc:mysql://localhost:3306/tixrush_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | Running application | JDBC URL of the development database |
+| `DB_USERNAME` | `tixrush_app` | Running application | |
+| `DB_PASSWORD` | *(none, required)* | Running application | Startup fails with `Database password is not configured: set DB_PASSWORD ...` if it's missing or empty |
+| `TEST_DB_URL` | `jdbc:mysql://localhost:3306/tixrush_test_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | Automated tests (`test` profile) | |
+| `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
+| `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
 
 The backend listens on port `8080`.
 
-Example files with placeholders only are committed:
+### Setting up `backend/.env`
 
-- `backend/.env.example` lists the three variables above. Copy it to `backend/.env`, which Git ignores. **Note:** the
-  backend does not load `backend/.env` automatically yet; that comes with task T004. Until then, set the variables in
-  your PowerShell session as shown in [Running the backend](#running-the-backend).
-- `frontend/.env.example` is for `frontend/.env.local`, which Git ignores. The frontend reads no variables yet.
+The backend automatically reads an ignored `backend/.env` file (Java properties format, `KEY=value`, no quotes)
+through `spring.config.import=optional:file:.env[.properties]`. The path is resolved relative to the **current
+directory**, so always start the backend and run its tests from inside `backend/`. Real environment variables, such
+as `$env:DB_PASSWORD`, override values in the file.
 
-More variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, test database settings,
-`PAYMENT_CALLBACK_SECRET` and `BACKEND_API_BASE_URL` for the frontend. Each one will be added to the example files
+```powershell
+cd backend
+Copy-Item .env.example .env
+notepad .env
+```
+
+In `notepad`, fill in **`DB_PASSWORD`** and **`TEST_DB_PASSWORD`**. Both are the `tixrush_app` password you chose
+when running the database setup script. Leave the other lines unchanged unless your MySQL setup is different. Save
+and close. Git ignores `backend/.env`, so never rename it or copy it elsewhere in the repository.
+
+**Why the same account but two databases?** The `tixrush_app` account is allowed to use only `tixrush_db` and
+`tixrush_test_db` (see `database/README.md`). The running application uses `tixrush_db`. Automated tests run with the
+Spring `test` profile, which takes its settings only from the `TEST_DB_*` variables and points at `tixrush_test_db`.
+Later tests will create and delete data freely, and the separate database keeps that away from your development
+data. Tests deliberately never fall back to the `DB_*` values.
+
+### Frontend
+
+| Variable | Example | Notes |
+|---|---|---|
+| `BACKEND_API_BASE_URL` | `http://localhost:8080` | **Server-only** base address of the Spring Boot backend: an absolute `http(s)` URL with no trailing `/api/v1` (API paths are added by the code). Read and validated by `frontend/src/lib/config.ts` only when a server-side feature needs it. There is no default. Nothing uses it yet, so the placeholder home page runs without it. |
+
+```powershell
+cd frontend
+Copy-Item .env.example .env.local
+```
+
+Git ignores `frontend/.env.local`. Restart `npm run dev` after changing it. There is deliberately no
+`NEXT_PUBLIC_` version of the backend address, so the browser never receives it directly.
+
+More backend variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS` and `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
 and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
 Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
 ## Database and migrations
 
 - MySQL is the authoritative store for users, catalogue, inventory, reservations, payments and orders.
-- Hibernate does **not** manage the schema (`spring.jpa.hibernate.ddl-auto=none`).
-- **Planned (task T005):** Flyway migrations in `backend/src/main/resources/db/migration`, named
-  `V<number>__<description>.sql`, applied automatically on startup. An applied migration is never edited; changes go
-  in new migrations.
+- **Flyway owns the schema.** Migrations live in `backend/src/main/resources/db/migration` and are named
+  `V<number>__<description>.sql` (two underscores), for example `V2__create_users.sql`. On every startup, Flyway
+  applies any pending migrations to the configured datasource and records them in its own
+  `flyway_schema_history` table:
+  - when the application runs: `tixrush_db`;
+  - when tests run (Spring `test` profile): `tixrush_test_db`.
+- An applied migration is **never edited**. Every change goes in a new, higher-numbered migration. Flyway rejects
+  edited migrations with a checksum validation error.
+- **Hibernate only validates** (`spring.jpa.hibernate.ddl-auto=validate`). It checks that entities match the
+  Flyway-created tables and never creates or alters anything.
+- **Current state:** the only migration is `V1__baseline.sql`. It is intentionally comment-only and creates no
+  objects. It establishes the migration baseline before any domain tables exist. Application tables arrive in later
+  tasks, starting with the users table in T013. Until then, each database contains only `flyway_schema_history`.
 - Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
+
+### Checking the migration history
+
+After running the tests (migrates `tixrush_test_db`) and starting the backend once (migrates `tixrush_db`), run this
+in MySQL Workbench, connected as `root` or `tixrush_app`:
+
+```sql
+SELECT installed_rank, version, description, type, script, success, installed_on
+FROM tixrush_db.flyway_schema_history
+ORDER BY installed_rank;
+
+SELECT installed_rank, version, description, type, script, success, installed_on
+FROM tixrush_test_db.flyway_schema_history
+ORDER BY installed_rank;
+```
+
+Each should return one row: `version = 1`, `description = baseline`, `type = SQL`, `script = V1__baseline.sql`,
+`success = 1`. The backend log also shows `Successfully applied 1 migration to schema ...` the first time, and
+`Schema ... is up to date. No migration necessary.` after that.
 
 ## Running the backend
 
-From PowerShell, with MySQL running and the database and user created:
+Prerequisites: the `MySQL84` service is running, the database setup script has been run, and `backend/.env` is
+filled in (see [Setting up `backend/.env`](#setting-up-backendenv)).
 
 ```powershell
 cd backend
-$env:DB_PASSWORD = '<your tixrush_app password>'   # applies to this terminal session only
 .\mvnw.cmd spring-boot:run
 ```
 
-Then, in a second terminal:
+Wait for a log line like `Tomcat started on port 8080`, then check health from a **second** terminal:
 
 ```powershell
 Invoke-RestMethod http://localhost:8080/actuator/health
 ```
 
-A working setup returns `status : UP`. If the application fails at startup with a datasource or "Access denied"
-error, check that the MySQL service is running and that the database, user and password are correct.
+Expected result: `status : UP`. The raw JSON is `{"status":"UP"}`, which you can also see by opening
+http://localhost:8080/actuator/health in a browser. Only `health` and `info` are exposed under `/actuator`. Stop the
+backend with **Ctrl+C**.
 
-> Task T004 will add support for an ignored `backend/.env` file, so you won't need to set the password in every new
-> terminal.
+### Troubleshooting backend startup
+
+| Message | Cause and fix |
+|---|---|
+| `Database password is not configured: set DB_PASSWORD in backend/.env ...` | `backend/.env` is missing, `DB_PASSWORD` is empty, or you started the backend from the wrong folder. `cd backend` first, then check the file. |
+| `Access denied for user 'tixrush_app'@'localhost' (using password: YES)` | The password in `backend/.env` doesn't match the MySQL account. Test it with `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p`. See `database/README.md` if the account was created earlier with a different password. |
+| `Communications link failure` / `Connection refused` | MySQL isn't running. Check `Get-Service MySQL84` and see `database/README.md` → Troubleshooting. |
+| `Unknown database 'tixrush_db'` | The database setup script hasn't been run. |
+| `Port 8080 was already in use` | Another backend instance is still running. Stop it, or find it with `Get-NetTCPConnection -LocalPort 8080`. |
 
 ## Running the frontend
 
@@ -265,8 +342,11 @@ cd frontend
 npm run dev
 ```
 
-Open http://localhost:3000. It currently shows the generated Next.js starter page. Other scripts: `npm run build`,
-`npm run start`, `npm run lint`.
+Open http://localhost:3000. It shows a placeholder home page with the TixRush name and tagline. No ticketing features
+exist in the UI yet, and the backend doesn't need to be running. Stop the dev server with **Ctrl+C**.
+
+Other scripts: `npm run build` (production build), `npm run start` (serve the production build), `npm run lint`
+(ESLint), `npm run typecheck` (TypeScript, no output files), `npm test` (Vitest unit and component tests).
 
 ## Testing and verification
 
@@ -275,8 +355,11 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | Runs the generated `contextLoads` test | Needs a reachable `tixrush_db` and `DB_PASSWORD`. Not yet verified. |
+| `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db`, applies Flyway migrations there, and runs Hibernate schema validation | Verified passing (6 tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
+| `cd frontend; npm run typecheck` | TypeScript type check (`tsc --noEmit`) | Verified to pass |
+| `cd frontend; npm run build` | Next.js production build | Verified to pass |
+| `cd frontend; npm test` | Vitest unit and component tests (`src/**/*.test.{ts,tsx}`, jsdom). No backend or database needed. | Verified to pass (2 files, 20 tests). In an interactive terminal Vitest keeps **watching** for changes after the run; press `q` to quit. Use `npx vitest run` for a single run. |
 
 Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 
@@ -302,7 +385,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Not started (scaffolding generated) |
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell done; frontend test tooling implemented (awaiting verification) |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |

@@ -1,0 +1,4 @@
+-- V1__baseline.sql (task T005)
+-- Establishes the initial Flyway migration baseline for TixRush. Intentionally comment-only: it creates no
+-- database objects. Every schema change from here on is introduced as a new versioned migration
+-- (V2__..., V3__...) in this directory. Never edit a migration after it has been applied.

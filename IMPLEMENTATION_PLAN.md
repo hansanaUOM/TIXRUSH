@@ -207,7 +207,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `CORS_ALLOWED_ORIGINS` | backend | Comma-separated origins (default `http://localhost:3000`) | T014 |
 | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
-| `BACKEND_API_BASE_URL` | frontend (server-only) | e.g. `http://localhost:8080/api/v1` | T006 |
+| `BACKEND_API_BASE_URL` | frontend (server-only) | Backend base address, e.g. `http://localhost:8080` (no `/api/v1`; the API client appends paths) | T006 |
 
 Example files: `backend/.env.example` and `frontend/.env.example` (committed, placeholders only). They list only
 variables the code actually reads; the task that introduces a variable adds it to the example file and this table's
@@ -286,11 +286,11 @@ A task is COMPLETED only when **all** of the following hold:
 | T001 | Fix embedded frontend Git repository (user action) | Must | COMPLETED |
 | T002 | Repository hygiene: ignore rules and env example files | Must | COMPLETED |
 | T102 | Requirements summary document (documentation) | Should | COMPLETED |
-| T003 | Local MySQL databases and application user | Must | NOT STARTED |
-| T004 | Backend configuration baseline | Must | NOT STARTED |
-| T005 | Flyway setup with baseline migration | Must | NOT STARTED |
-| T006 | Frontend baseline shell and configuration | Must | NOT STARTED |
-| T007 | Frontend unit-test tooling | Must | NOT STARTED |
+| T003 | Local MySQL databases and application user | Must | COMPLETED |
+| T004 | Backend configuration baseline | Must | COMPLETED |
+| T005 | Flyway setup with baseline migration | Must | COMPLETED |
+| T006 | Frontend baseline shell and configuration | Must | COMPLETED |
+| T007 | Frontend unit-test tooling | Must | IN PROGRESS (awaiting user verification) |
 | T008 | Backend module skeleton and shared kernel | Must | NOT STARTED |
 | T009 | Unit/integration test split and MySQL test support | Must | NOT STARTED |
 | T010 | Global error handling (ProblemDetail + error codes) | Must | NOT STARTED |
@@ -441,12 +441,20 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Files exist and the manual check passes.
 
 #### T003 — Local MySQL databases and application user
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T002
+- **Status:** COMPLETED (2026-12-19) — user ran the script and confirmed the manual verification matched the
+  expected results · **Priority:** Must · **Depends on:** T002
 - **Objective:** Reproducible local DB setup: `tixrush_db`, `tixrush_test_db`, user `tixrush_app`.
 - **Scope:** `database/local/01_create_databases_and_user.sql` (idempotent: `CREATE DATABASE IF NOT EXISTS ...
   CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`, `CREATE USER IF NOT EXISTS 'tixrush_app'@'localhost'` with a
-  `CHANGE_ME` placeholder, `GRANT ALL PRIVILEGES` on the two schemas only). README section on running it with MySQL
+  `CHANGE_ME` placeholder, privileges on the two schemas only). README section on running it with MySQL
   Workbench or `mysql.exe`. No tables (Flyway owns tables).
+- **Implementation notes (2026-12-19):** Instead of `ALL PRIVILEGES`, the script grants an explicit schema-level list:
+  `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW` (enough for the app,
+  Flyway DDL and `TRUNCATE`-based test cleanup; no triggers/routines/events/`LOCK TABLES`/temporary tables). If a
+  later task needs another privilege, add a new numbered bootstrap script. `CREATE USER IF NOT EXISTS` does not change
+  an existing account's password — documented in `database/README.md` with the explicit `ALTER USER` remedy. The
+  script was **not** executed by Claude; `database/README.md` documents Workbench and `mysql.exe` methods,
+  verification and troubleshooting.
 - **Acceptance criteria:** Script runs twice without error; app user cannot access other schemas; no real password
   committed.
 - **Automated verification:** Not applicable — run by you against your MySQL server.
@@ -454,13 +462,33 @@ exist at the time). The global definition of done (§7) applies to every task in
   1. Open MySQL Workbench as `root`, open the script, replace `CHANGE_ME` in the editor (do **not** save the file),
      execute.
   2. In PowerShell: `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p -e "SHOW DATABASES;"`
-     → after entering the password you see `tixrush_db` and `tixrush_test_db` (plus `information_schema`, `performance_schema`).
+     → after entering the password you see `tixrush_db` and `tixrush_test_db` (plus `information_schema`, `performance_schema`)
+     and no other databases. Optional: `... -e "SELECT COUNT(*) FROM mysql.user;"` must fail with `ERROR 1142`.
   3. Failure: `Access denied` = wrong password/user; `Can't connect` = `MySQL84` service not running
      (`Get-Service MySQL84`).
 - **Done when:** You confirm step 2 output.
 
 #### T004 — Backend configuration baseline
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T003
+- **Status:** COMPLETED (2026-12-19) — user confirmed: `.\mvnw.cmd test` passed against the test database, backend
+  started with `.\mvnw.cmd spring-boot:run`, `/actuator/health` returned `{"status":"UP"}`, and the missing-password
+  checks produced the clear configuration error with no fallback · **Priority:** Must · **Depends on:** T003
+- **Implementation notes (2026-12-19):**
+  - `application.properties`: `.env` import, `hibernate.jdbc.time_zone=UTC`, `open-in-view=false`, Actuator web
+    exposure `health,info`; `ddl-auto=none` unchanged. `application-test.properties` overrides the datasource with
+    `TEST_DB_*` only (no fallback to `DB_*`). `contextLoads` uses `@ActiveProfiles("test")`.
+  - **Added `shared.config.DatasourceCredentialsCheck`** (+ 5 unit tests): Spring Boot's binder leaves an unresolved
+    `${DB_PASSWORD}` as literal text, which MySQL rejects with a misleading "Access denied (using password: YES)".
+    The check (a `BeanFactoryPostProcessor`, runs before the DataSource) fails startup with
+    `Database password is not configured: set DB_PASSWORD|TEST_DB_PASSWORD ...` when the password is missing or blank.
+    Needed for the "clear error" acceptance criterion. No dependency changes.
+  - Verified by Claude (no real credentials available): unit tests pass; without credentials both `spring-boot:run`
+    and `contextLoads` fail with the clear message; with a temporary dummy `backend/.env` (deleted afterwards) the
+    `.env` import works and Hikari's resolved URL under the `test` profile is `jdbc:mysql://localhost:3306/tixrush_test_db...`.
+    **Not verified by Claude:** successful startup, `/actuator/health` = UP, and a passing `contextLoads` — these need
+    the real password and are the user's manual checks.
+  - The first online `.\mvnw.cmd test` downloaded the JUnit platform launcher used by Surefire (already implied by the
+    existing test starters; no POM change).
+  - The guard that refuses a non-`*_test_db` test URL remains in scope of T009.
 - **Objective:** Backend starts locally with externalised config and the existing test passes against the test DB.
 - **Scope:** `spring.config.import=optional:file:.env[.properties]`; UTC settings (`hibernate.jdbc.time_zone=UTC`);
   `spring.jpa.open-in-view=false`; Actuator web exposure `health,info`; `src/test/resources/application-test.properties`
@@ -476,7 +504,24 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met; README updated.
 
 #### T005 — Flyway setup with baseline migration
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T004
+- **Status:** COMPLETED (2026-12-19) — user confirmed: backend started, Flyway applied V1 to `tixrush_db`, health
+  returned `{"status":"UP"}`, and `flyway_schema_history` in both `tixrush_db` and `tixrush_test_db` contains the
+  successful V1 baseline record · **Priority:** Must · **Depends on:** T004
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: added `org.springframework.boot:spring-boot-starter-flyway` (Boot 4 modular starter that brings
+    `spring-boot-flyway` auto-configuration + `flyway-core`) and `org.flywaydb:flyway-mysql` (MySQL support, required
+    since Flyway 10). Both versions come from the Boot 4.2.1 BOM (Flyway 12.11.0); no explicit versions.
+    `spring-boot-starter-flyway-test` exists but is not needed yet.
+  - `V1__baseline.sql` is comment-only. `application.properties`: `spring.flyway.enabled=true`,
+    `spring.flyway.locations=classpath:db/migration`, `ddl-auto=validate`. Flyway uses the active datasource, so the
+    `test` profile migrates `tixrush_test_db` with no extra settings. `cleanDisabled` stays at Flyway's default (true).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, 6 tests (5 + `contextLoads`), 0 failures.
+    Log: Flyway `Database: jdbc:mysql://localhost:3306/tixrush_test_db...`, created
+    `tixrush_test_db.flyway_schema_history`, `Successfully applied 1 migration ... now at version v1`. Second run:
+    `Schema tixrush_test_db is up to date. No migration necessary.` Claude did **not** start the application, so
+    `tixrush_db` has not been migrated by Claude.
+  - Harmless Maven warning seen once: metadata from `flyway-community-db-support` GitHub Packages repository (declared
+    in Flyway's parent POM) returned HTTP 401; all artifacts resolved from Maven Central.
 - **Objective:** Flyway manages the schema from now on.
 - **Scope:** Add Boot-4 Flyway starter + `flyway-mysql`; `db/migration/V1__baseline.sql` (comment-only baseline, no
   tables); `ddl-auto=validate`; test profile migrates `tixrush_test_db`; document migration naming in README.
@@ -487,7 +532,29 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T006 — Frontend baseline shell and configuration
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T001 (so work can be committed)
+- **Status:** COMPLETED (2026-12-19) — user confirmed: `npm run dev` started without errors, heading and tagline
+  shown, tab title "TixRush", correct at phone width with no horizontal scrolling ·
+  **Priority:** Must · **Depends on:** T001 (so work can be committed)
+- **Implementation notes (2026-12-19):**
+  - Docs read: bundled Next 16.5 guides (server/client components incl. "preventing environment poisoning",
+    environment variables, project structure, metadata). Per those docs, `import "server-only"` is handled internally
+    by Next.js with its own type declarations — **no `server-only` npm dependency added**.
+  - `layout.tsx`: static `metadata` (title `TixRush`, description with tagline); fonts/layout unchanged.
+    `page.tsx`: Server Component placeholder (header wordmark, h1, tagline, one-sentence purpose, "In development"
+    notice, footer); no links/buttons/fake data. `globals.css`: body font now uses the already-loaded Geist
+    (`var(--font-sans)`) instead of Arial.
+  - `src/lib/config.ts`: `getBackendApiBaseUrl()` (lazy read of `BACKEND_API_BASE_URL`; requires absolute http/https
+    URL without credentials/query/fragment; strips trailing slash; throws `ConfigurationError`; no fallback). Not yet
+    imported anywhere — first consumer is T063; unit tests come with T007.
+  - Created empty `src/components/` and `src/features/` (no placeholder files, so Git will not record them until they
+    contain files). Removed the five unreferenced starter SVGs from `public/`; `src/app/favicon.ico` (starter icon)
+    kept — replacing it needs a TixRush asset.
+  - `frontend/.env.example`: `BACKEND_API_BASE_URL=http://localhost:8080` (host only; §5.2 example updated to match).
+    `package.json`: `typecheck` script.
+  - Automated verification: `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0 (routes `/`,
+    `/_not-found`, both static). Server-only enforcement proven with a temporary Client Component importing
+    `@/lib/config`: build failed with "You're importing a module that depends on "server-only" into a React Client
+    Component module"; probe deleted and clean build re-run (exit 0). Browser rendering not checked by Claude.
 - **Objective:** Replace the starter page with a minimal TixRush shell and establish folder/config conventions.
 - **Scope:** Read relevant docs in `frontend/node_modules/next/dist/docs/` first. Update `layout.tsx` metadata
   (title "TixRush", tagline description); simple placeholder home page (no fake features); create `src/components/`,
@@ -501,7 +568,28 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T007 — Frontend unit-test tooling
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T006
+- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user running `npm test` locally ·
+  **Priority:** Must · **Depends on:** T006
+- **Implementation notes (2026-12-19):**
+  - Versions chosen for **Node 22.19** (the bundled Next 16 Vitest guide notes Vitest 5 + jsdom 31 target Node 24.15+):
+    `vitest@5.1.2` (engines `^22.12`), `vite@8.4.4` (required peer of Vitest 5 and plugin-react 6, declared
+    explicitly), `@vitejs/plugin-react@6.3.1`, `jsdom@29.1.1` (newest supporting Node 22.19; jsdom 30/31 need
+    `^22.22.2`), `@testing-library/react@16.3.3`, `@testing-library/dom@10.4.2` (required peer),
+    `@testing-library/jest-dom@8.0.0` (peer `vitest >=5 <6`). `@types/node` changed `^20` → `^22` (now 22.20.8) to
+    satisfy Vitest 5's peer range and match the actual Node 22 runtime. No runtime dependency changed.
+    `npm install` reported 0 vulnerabilities; its peer warnings about `eslint-plugin-react` vs ESLint 10 come from the
+    pre-existing `eslint-config-next` setup.
+  - Config file is **`vitest.config.mts`** (not `.ts`): as `.ts` in a non-`"type": "module"` package Vite warned that
+    ESM config loaded as CommonJS is deprecated; `.mts` matches the bundled Next.js guide. Alias `@` → `./src`;
+    `server-only` aliased to `src/test/server-only-stub.ts` for tests only (Next builds still enforce it);
+    environment `jsdom`; include `src/**/*.test.{ts,tsx}`; setup `src/test/setup.ts` (jest-dom matchers + RTL
+    `cleanup` since globals are off). `config.test.ts` runs in the `node` environment.
+  - Tests: `src/lib/config.test.ts` (16 tests) and `src/app/page.test.tsx` (4 tests; Home is a synchronous Server
+    Component, so it renders directly in jsdom — async Server Components will need E2E tests).
+  - Automated verification: `npm test` → 2 files, 20 tests passed; `npm run lint`, `npm run typecheck`,
+    `npm run build` → exit 0. Negative check: tagline assertion temporarily changed to a wrong string,
+    `npx vitest run src/app/page.test.tsx` → exit 1 (`Unable to find an element with the text: Deliberately wrong
+    tagline`, 1 failed | 3 passed); file restored byte-identical; full suite re-run → 20/20 passed.
 - **Objective:** Enable frontend unit/component tests.
 - **Scope:** Add Vitest, `@vitejs/plugin-react`, React Testing Library, jsdom (versions compatible with React 19 /
   Next 16); `vitest.config.ts` honouring the `@/*` alias; `npm test` script; first tests for `config.ts` and the
@@ -1571,3 +1659,8 @@ Each needs acceptance criteria, verification and manual steps written when refin
 |---|---|
 | 2026-12-19 | Plan v1.0 created from repository inspection and SRS v1.0. |
 | 2026-12-19 | T001 marked COMPLETED (user-performed). T002 COMPLETED; scope wording refined so example files list only variables the code reads. Added documentation task **T102** (requirements summary, COMPLETED) and §5.4 Documentation. No other task scopes, dependencies or decisions changed. |
+| 2026-12-19 | T003 implemented (script + docs), status IN PROGRESS pending user verification. Scope wording changed from `GRANT ALL PRIVILEGES` to an explicit least-privilege list on the two schemas. No other tasks changed. |
+| 2026-12-19 | T003 COMPLETED (user-confirmed verification). T004 implemented, IN PROGRESS pending user verification; added a small fail-fast datasource password check (see T004 notes). No other tasks changed. |
+| 2026-12-19 | T004 COMPLETED (user-confirmed verification). T005 implemented, IN PROGRESS pending user verification. No other tasks changed. |
+| 2026-12-19 | T005 COMPLETED (user-confirmed verification). T006 implemented, IN PROGRESS pending user verification. §5.2 `BACKEND_API_BASE_URL` example changed to host-only `http://localhost:8080`. No other tasks changed. |
+| 2026-12-19 | T006 COMPLETED (user-confirmed verification). T007 implemented, IN PROGRESS pending user verification; Vitest config named `vitest.config.mts` (see T007 notes). No other tasks changed. |
