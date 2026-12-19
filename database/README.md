@@ -11,7 +11,7 @@ as a MySQL administrator such as `root`, to prepare a local MySQL 8.4 server for
 
 | | Bootstrap scripts (this folder) | Flyway migrations |
 |---|---|---|
-| Location | `database/` | `backend/src/main/resources/db/migration/` (from task T005) |
+| Location | `database/` | `backend/src/main/resources/db/migration/` (currently only `V1__baseline.sql`, comment-only) |
 | Purpose | Create databases and users on a developer machine | Create and evolve tables, indexes and constraints |
 | Run by | You, manually, once per machine | The backend automatically at startup (and in tests) |
 | Privileges | MySQL administrator | The application user `tixrush_app` |
@@ -20,7 +20,9 @@ as a MySQL administrator such as `root`, to prepare a local MySQL 8.4 server for
 
 Do not create application tables here or by hand in MySQL Workbench. All tables are created by Flyway migrations, so
 every environment (local, test, CI, hosted) ends up with the same schema. After running the bootstrap script, both
-databases are **empty**, and that is expected.
+databases are **empty**, and that is expected. The first time the backend starts (`tixrush_db`) or the tests run
+(`tixrush_test_db`), Flyway creates its `flyway_schema_history` table in that database and records the applied
+migrations. How to check this is described in the root README, section "Checking the migration history".
 
 ---
 

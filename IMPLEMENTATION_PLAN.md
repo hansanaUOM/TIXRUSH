@@ -287,8 +287,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T002 | Repository hygiene: ignore rules and env example files | Must | COMPLETED |
 | T102 | Requirements summary document (documentation) | Should | COMPLETED |
 | T003 | Local MySQL databases and application user | Must | COMPLETED |
-| T004 | Backend configuration baseline | Must | IN PROGRESS (awaiting user verification) |
-| T005 | Flyway setup with baseline migration | Must | NOT STARTED |
+| T004 | Backend configuration baseline | Must | COMPLETED |
+| T005 | Flyway setup with baseline migration | Must | IN PROGRESS (awaiting user verification) |
 | T006 | Frontend baseline shell and configuration | Must | NOT STARTED |
 | T007 | Frontend unit-test tooling | Must | NOT STARTED |
 | T008 | Backend module skeleton and shared kernel | Must | NOT STARTED |
@@ -469,8 +469,9 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** You confirm step 2 output.
 
 #### T004 — Backend configuration baseline
-- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual verification (backend startup with
-  real credentials, health endpoint, passing `.\mvnw.cmd test`) · **Priority:** Must · **Depends on:** T003
+- **Status:** COMPLETED (2026-12-19) — user confirmed: `.\mvnw.cmd test` passed against the test database, backend
+  started with `.\mvnw.cmd spring-boot:run`, `/actuator/health` returned `{"status":"UP"}`, and the missing-password
+  checks produced the clear configuration error with no fallback · **Priority:** Must · **Depends on:** T003
 - **Implementation notes (2026-12-19):**
   - `application.properties`: `.env` import, `hibernate.jdbc.time_zone=UTC`, `open-in-view=false`, Actuator web
     exposure `health,info`; `ddl-auto=none` unchanged. `application-test.properties` overrides the datasource with
@@ -503,7 +504,23 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met; README updated.
 
 #### T005 — Flyway setup with baseline migration
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T004
+- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual verification (startup migration of
+  `tixrush_db` and history inspection) · **Priority:** Must · **Depends on:** T004
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: added `org.springframework.boot:spring-boot-starter-flyway` (Boot 4 modular starter that brings
+    `spring-boot-flyway` auto-configuration + `flyway-core`) and `org.flywaydb:flyway-mysql` (MySQL support, required
+    since Flyway 10). Both versions come from the Boot 4.2.1 BOM (Flyway 12.11.0); no explicit versions.
+    `spring-boot-starter-flyway-test` exists but is not needed yet.
+  - `V1__baseline.sql` is comment-only. `application.properties`: `spring.flyway.enabled=true`,
+    `spring.flyway.locations=classpath:db/migration`, `ddl-auto=validate`. Flyway uses the active datasource, so the
+    `test` profile migrates `tixrush_test_db` with no extra settings. `cleanDisabled` stays at Flyway's default (true).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, 6 tests (5 + `contextLoads`), 0 failures.
+    Log: Flyway `Database: jdbc:mysql://localhost:3306/tixrush_test_db...`, created
+    `tixrush_test_db.flyway_schema_history`, `Successfully applied 1 migration ... now at version v1`. Second run:
+    `Schema tixrush_test_db is up to date. No migration necessary.` Claude did **not** start the application, so
+    `tixrush_db` has not been migrated by Claude.
+  - Harmless Maven warning seen once: metadata from `flyway-community-db-support` GitHub Packages repository (declared
+    in Flyway's parent POM) returned HTTP 401; all artifacts resolved from Maven Central.
 - **Objective:** Flyway manages the schema from now on.
 - **Scope:** Add Boot-4 Flyway starter + `flyway-mysql`; `db/migration/V1__baseline.sql` (comment-only baseline, no
   tables); `ddl-auto=validate`; test profile migrates `tixrush_test_db`; document migration naming in README.
@@ -1600,3 +1617,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T001 marked COMPLETED (user-performed). T002 COMPLETED; scope wording refined so example files list only variables the code reads. Added documentation task **T102** (requirements summary, COMPLETED) and §5.4 Documentation. No other task scopes, dependencies or decisions changed. |
 | 2026-12-19 | T003 implemented (script + docs), status IN PROGRESS pending user verification. Scope wording changed from `GRANT ALL PRIVILEGES` to an explicit least-privilege list on the two schemas. No other tasks changed. |
 | 2026-12-19 | T003 COMPLETED (user-confirmed verification). T004 implemented, IN PROGRESS pending user verification; added a small fail-fast datasource password check (see T004 notes). No other tasks changed. |
+| 2026-12-19 | T004 COMPLETED (user-confirmed verification). T005 implemented, IN PROGRESS pending user verification. No other tasks changed. |

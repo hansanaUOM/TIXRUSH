@@ -100,8 +100,8 @@ The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTA
 |---|---|
 | Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10 |
 | Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator), Maven wrapper |
-| Database | MySQL Community Server 8.4 LTS (InnoDB) |
-| Planned additions | Spring Security + JWT, Bean Validation, Flyway, Vitest + React Testing Library, Playwright, k6, GitHub Actions |
+| Database | MySQL Community Server 8.4 LTS (InnoDB), Flyway 12 schema migrations |
+| Planned additions | Spring Security + JWT, Bean Validation, Vitest + React Testing Library, Playwright, k6, GitHub Actions |
 | Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
 
 ## Architecture
@@ -150,7 +150,7 @@ Current layout:
 TIXRUSH/
 ├── backend/                 Spring Boot application (package com.tixrush.tixrush_backend)
 │   ├── src/main/java/...    Application code (currently only the generated entry point)
-│   ├── src/main/resources/  application.properties (Flyway migrations will live in db/migration)
+│   ├── src/main/resources/  application.properties; db/migration/ holds Flyway migrations
 │   ├── src/test/java/...    Tests
 │   ├── pom.xml
 │   └── mvnw, mvnw.cmd       Maven wrapper
@@ -259,11 +259,39 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
 ## Database and migrations
 
 - MySQL is the authoritative store for users, catalogue, inventory, reservations, payments and orders.
-- Hibernate does **not** manage the schema (`spring.jpa.hibernate.ddl-auto=none`).
-- **Planned (task T005):** Flyway migrations in `backend/src/main/resources/db/migration`, named
-  `V<number>__<description>.sql`, applied automatically on startup. An applied migration is never edited; changes go
-  in new migrations.
+- **Flyway owns the schema.** Migrations live in `backend/src/main/resources/db/migration` and are named
+  `V<number>__<description>.sql` (two underscores), for example `V2__create_users.sql`. On every startup, Flyway
+  applies any pending migrations to the configured datasource and records them in its own
+  `flyway_schema_history` table:
+  - when the application runs: `tixrush_db`;
+  - when tests run (Spring `test` profile): `tixrush_test_db`.
+- An applied migration is **never edited**. Every change goes in a new, higher-numbered migration. Flyway rejects
+  edited migrations with a checksum validation error.
+- **Hibernate only validates** (`spring.jpa.hibernate.ddl-auto=validate`). It checks that entities match the
+  Flyway-created tables and never creates or alters anything.
+- **Current state:** the only migration is `V1__baseline.sql`. It is intentionally comment-only and creates no
+  objects. It establishes the migration baseline before any domain tables exist. Application tables arrive in later
+  tasks, starting with the users table in T013. Until then, each database contains only `flyway_schema_history`.
 - Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
+
+### Checking the migration history
+
+After running the tests (migrates `tixrush_test_db`) and starting the backend once (migrates `tixrush_db`), run this
+in MySQL Workbench, connected as `root` or `tixrush_app`:
+
+```sql
+SELECT installed_rank, version, description, type, script, success, installed_on
+FROM tixrush_db.flyway_schema_history
+ORDER BY installed_rank;
+
+SELECT installed_rank, version, description, type, script, success, installed_on
+FROM tixrush_test_db.flyway_schema_history
+ORDER BY installed_rank;
+```
+
+Each should return one row: `version = 1`, `description = baseline`, `type = SQL`, `script = V1__baseline.sql`,
+`success = 1`. The backend log also shows `Successfully applied 1 migration to schema ...` the first time, and
+`Schema ... is up to date. No migration necessary.` after that.
 
 ## Running the backend
 
@@ -312,7 +340,7 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db` | Needs MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without it, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db`, applies Flyway migrations there, and runs Hibernate schema validation | Verified passing (6 tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 
 Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
@@ -339,7 +367,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Not started (scaffolding generated) |
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell and test tooling pending |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
