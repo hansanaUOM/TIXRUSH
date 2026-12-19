@@ -207,7 +207,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `CORS_ALLOWED_ORIGINS` | backend | Comma-separated origins (default `http://localhost:3000`) | T014 |
 | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
-| `BACKEND_API_BASE_URL` | frontend (server-only) | e.g. `http://localhost:8080/api/v1` | T006 |
+| `BACKEND_API_BASE_URL` | frontend (server-only) | Backend base address, e.g. `http://localhost:8080` (no `/api/v1`; the API client appends paths) | T006 |
 
 Example files: `backend/.env.example` and `frontend/.env.example` (committed, placeholders only). They list only
 variables the code actually reads; the task that introduces a variable adds it to the example file and this table's
@@ -288,8 +288,8 @@ A task is COMPLETED only when **all** of the following hold:
 | T102 | Requirements summary document (documentation) | Should | COMPLETED |
 | T003 | Local MySQL databases and application user | Must | COMPLETED |
 | T004 | Backend configuration baseline | Must | COMPLETED |
-| T005 | Flyway setup with baseline migration | Must | IN PROGRESS (awaiting user verification) |
-| T006 | Frontend baseline shell and configuration | Must | NOT STARTED |
+| T005 | Flyway setup with baseline migration | Must | COMPLETED |
+| T006 | Frontend baseline shell and configuration | Must | IN PROGRESS (awaiting user verification) |
 | T007 | Frontend unit-test tooling | Must | NOT STARTED |
 | T008 | Backend module skeleton and shared kernel | Must | NOT STARTED |
 | T009 | Unit/integration test split and MySQL test support | Must | NOT STARTED |
@@ -504,8 +504,9 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met; README updated.
 
 #### T005 — Flyway setup with baseline migration
-- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual verification (startup migration of
-  `tixrush_db` and history inspection) · **Priority:** Must · **Depends on:** T004
+- **Status:** COMPLETED (2026-12-19) — user confirmed: backend started, Flyway applied V1 to `tixrush_db`, health
+  returned `{"status":"UP"}`, and `flyway_schema_history` in both `tixrush_db` and `tixrush_test_db` contains the
+  successful V1 baseline record · **Priority:** Must · **Depends on:** T004
 - **Implementation notes (2026-12-19):**
   - `pom.xml`: added `org.springframework.boot:spring-boot-starter-flyway` (Boot 4 modular starter that brings
     `spring-boot-flyway` auto-configuration + `flyway-core`) and `org.flywaydb:flyway-mysql` (MySQL support, required
@@ -531,7 +532,28 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T006 — Frontend baseline shell and configuration
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T001 (so work can be committed)
+- **Status:** IN PROGRESS — implemented 2026-12-19, awaiting the user's manual browser verification ·
+  **Priority:** Must · **Depends on:** T001 (so work can be committed)
+- **Implementation notes (2026-12-19):**
+  - Docs read: bundled Next 16.5 guides (server/client components incl. "preventing environment poisoning",
+    environment variables, project structure, metadata). Per those docs, `import "server-only"` is handled internally
+    by Next.js with its own type declarations — **no `server-only` npm dependency added**.
+  - `layout.tsx`: static `metadata` (title `TixRush`, description with tagline); fonts/layout unchanged.
+    `page.tsx`: Server Component placeholder (header wordmark, h1, tagline, one-sentence purpose, "In development"
+    notice, footer); no links/buttons/fake data. `globals.css`: body font now uses the already-loaded Geist
+    (`var(--font-sans)`) instead of Arial.
+  - `src/lib/config.ts`: `getBackendApiBaseUrl()` (lazy read of `BACKEND_API_BASE_URL`; requires absolute http/https
+    URL without credentials/query/fragment; strips trailing slash; throws `ConfigurationError`; no fallback). Not yet
+    imported anywhere — first consumer is T063; unit tests come with T007.
+  - Created empty `src/components/` and `src/features/` (no placeholder files, so Git will not record them until they
+    contain files). Removed the five unreferenced starter SVGs from `public/`; `src/app/favicon.ico` (starter icon)
+    kept — replacing it needs a TixRush asset.
+  - `frontend/.env.example`: `BACKEND_API_BASE_URL=http://localhost:8080` (host only; §5.2 example updated to match).
+    `package.json`: `typecheck` script.
+  - Automated verification: `npm run lint` exit 0; `npm run typecheck` exit 0; `npm run build` exit 0 (routes `/`,
+    `/_not-found`, both static). Server-only enforcement proven with a temporary Client Component importing
+    `@/lib/config`: build failed with "You're importing a module that depends on "server-only" into a React Client
+    Component module"; probe deleted and clean build re-run (exit 0). Browser rendering not checked by Claude.
 - **Objective:** Replace the starter page with a minimal TixRush shell and establish folder/config conventions.
 - **Scope:** Read relevant docs in `frontend/node_modules/next/dist/docs/` first. Update `layout.tsx` metadata
   (title "TixRush", tagline description); simple placeholder home page (no fake features); create `src/components/`,
@@ -1618,3 +1640,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T003 implemented (script + docs), status IN PROGRESS pending user verification. Scope wording changed from `GRANT ALL PRIVILEGES` to an explicit least-privilege list on the two schemas. No other tasks changed. |
 | 2026-12-19 | T003 COMPLETED (user-confirmed verification). T004 implemented, IN PROGRESS pending user verification; added a small fail-fast datasource password check (see T004 notes). No other tasks changed. |
 | 2026-12-19 | T004 COMPLETED (user-confirmed verification). T005 implemented, IN PROGRESS pending user verification. No other tasks changed. |
+| 2026-12-19 | T005 COMPLETED (user-confirmed verification). T006 implemented, IN PROGRESS pending user verification. §5.2 `BACKEND_API_BASE_URL` example changed to host-only `http://localhost:8080`. No other tasks changed. |

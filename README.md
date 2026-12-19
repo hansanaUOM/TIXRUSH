@@ -155,8 +155,11 @@ TIXRUSH/
 │   ├── pom.xml
 │   └── mvnw, mvnw.cmd       Maven wrapper
 ├── frontend/                Next.js application
-│   ├── src/app/             App Router routes (currently the generated starter page)
-│   ├── public/
+│   ├── src/app/             App Router routes and layouts (currently a placeholder home page)
+│   ├── src/components/      Reusable UI components shared across features (empty for now)
+│   ├── src/features/        Feature-specific components and logic (empty for now)
+│   ├── src/lib/             Shared utilities and configuration (config.ts: server-only settings)
+│   ├── public/              Static assets
 │   └── package.json
 ├── database/                Local database bootstrap scripts (local/01_create_databases_and_user.sql; see database/README.md)
 ├── docs/                    SRS PDF, requirements summary (requirements-summary.md), engineering docs
@@ -249,10 +252,19 @@ data. Tests deliberately never fall back to the `DB_*` values.
 
 ### Frontend
 
-`frontend/.env.example` is for `frontend/.env.local`, which Git ignores. The frontend reads no variables yet.
+| Variable | Example | Notes |
+|---|---|---|
+| `BACKEND_API_BASE_URL` | `http://localhost:8080` | **Server-only** base address of the Spring Boot backend: an absolute `http(s)` URL with no trailing `/api/v1` (API paths are added by the code). Read and validated by `frontend/src/lib/config.ts` only when a server-side feature needs it. There is no default. Nothing uses it yet, so the placeholder home page runs without it. |
 
-More variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `PAYMENT_CALLBACK_SECRET` and
-`BACKEND_API_BASE_URL` for the frontend. Each one will be added to the example files
+```powershell
+cd frontend
+Copy-Item .env.example .env.local
+```
+
+Git ignores `frontend/.env.local`. Restart `npm run dev` after changing it. There is deliberately no
+`NEXT_PUBLIC_` version of the backend address, so the browser never receives it directly.
+
+More backend variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS` and `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
 and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
 Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
@@ -330,8 +342,11 @@ cd frontend
 npm run dev
 ```
 
-Open http://localhost:3000. It currently shows the generated Next.js starter page. Other scripts: `npm run build`,
-`npm run start`, `npm run lint`.
+Open http://localhost:3000. It shows a placeholder home page with the TixRush name and tagline. No ticketing features
+exist in the UI yet, and the backend doesn't need to be running. Stop the dev server with **Ctrl+C**.
+
+Other scripts: `npm run build` (production build), `npm run start` (serve the production build), `npm run lint`
+(ESLint), `npm run typecheck` (TypeScript, no output files).
 
 ## Testing and verification
 
@@ -342,6 +357,8 @@ What exists today:
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
 | `cd backend; .\mvnw.cmd test` | Unit tests, plus `contextLoads`, which starts the application with the `test` profile against `tixrush_test_db`, applies Flyway migrations there, and runs Hibernate schema validation | Verified passing (6 tests) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password, `contextLoads` fails with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
+| `cd frontend; npm run typecheck` | TypeScript type check (`tsc --noEmit`) | Verified to pass |
+| `cd frontend; npm run build` | Next.js production build | Verified to pass |
 
 Planned testing approach (see `IMPLEMENTATION_PLAN.md` §5.3):
 
@@ -367,7 +384,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell and test tooling pending |
+| P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | In progress: repository hygiene, local database setup, backend configuration and Flyway baseline done; frontend shell implemented (awaiting verification); frontend test tooling pending |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Not started |
 | P2 | Authentication and authorisation | Not started |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
