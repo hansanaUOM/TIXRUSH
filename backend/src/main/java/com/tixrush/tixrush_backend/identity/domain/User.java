@@ -101,6 +101,26 @@ public class User {
         this.updatedAt = updated;
     }
 
+    /**
+     * Sets the user's role (T018). Which role changes are <em>allowed</em> (who may change what) is decided by the
+     * application service; this method only keeps the entity consistent. Setting the current role again changes
+     * nothing, not even {@code updatedAt}.
+     *
+     * @param newRole the new role
+     * @param now     current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @return whether the role actually changed
+     */
+    public boolean changeRole(Role newRole, Instant now) {
+        requireNonNull(newRole, "newRole");
+        Instant updated = updateTime(now);
+        if (newRole == role) {
+            return false;
+        }
+        this.role = newRole;
+        this.updatedAt = updated;
+        return true;
+    }
+
     /** Validates a modification time before any field is changed, so a rejected update leaves the user unchanged. */
     private Instant updateTime(Instant now) {
         Instant stored = toStoredPrecision(requireNonNull(now, "now"));

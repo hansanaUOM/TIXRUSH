@@ -5,6 +5,7 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import com.tixrush.tixrush_backend.identity.domain.EmailAddress;
+import com.tixrush.tixrush_backend.identity.domain.Role;
 import com.tixrush.tixrush_backend.identity.domain.User;
 
 /**
@@ -19,4 +20,7 @@ import com.tixrush.tixrush_backend.identity.domain.User;
 public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByEmail(EmailAddress email);
+
+    /** Whether any account has this role (admin bootstrap, T018). */
+    boolean existsByRole(Role role);
 }

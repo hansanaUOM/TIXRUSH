@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T017).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T018).
 
 ## 1. Style: modular monolith
 
@@ -16,15 +16,15 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T017)
+### Current implementation state (T018)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
-| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017) | Admin bootstrap and user management (T018–T019) |
-| Actuator `health` and `info` endpoints; registration (T015), login (T016) and `/users/me` (T017) | Organiser and admin endpoints (T018+), further `/api/v1` endpoints |
+| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018) | User listing, suspension and reactivation (T019) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
 `identity` is the only module with code; all other modules are still package skeletons.
 
@@ -297,6 +297,52 @@ logged; `toString()` of the request, response, token and properties classes hide
 `role` and `status` come from the **database**, so they can differ from the token's `role` claim after a role change
 until the next login. A suspended user's still-valid token can read its own profile (status `SUSPENDED`); see the
 T016 limitation above. No profile update in v1 (FR-04 is a Should).
+
+### 7.3 First administrator and organiser provisioning (T018)
+
+**Admin bootstrap.** `identity.api.AdminBootstrapRunner` (an `ApplicationRunner`, so it runs once per startup after
+Flyway) reads `tixrush.identity.admin-bootstrap.email`/`.password`, which `application.properties` fills from the
+optional `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD`. It sits in `api` because, like a controller, it validates
+external input: it applies `RegisterRequest`'s exact Bean Validation rules (email format and 254 characters after
+normalisation; password 8+ characters and at most 72 UTF-8 bytes; email stripped, password used exactly as given).
+
+| Configuration | Result |
+|---|---|
+| Neither set (or both blank) | Nothing happens; normal startup. |
+| Only one set | Startup fails: "Admin bootstrap is only partially configured … Missing or blank: <variable>." |
+| Invalid email or password | Startup fails, naming the variable and the rule, never the value. |
+| Valid, an `ADMIN` account already exists | Nothing happens. Existing accounts are never modified (no email, password, role or status change), so restarts with the same, different or removed settings are no-ops. |
+| Valid, no `ADMIN`, email unused | `AdminBootstrapService` creates one account: role `ADMIN`, status `ACTIVE`, display name `Administrator`, `{bcrypt}` hash from the application's `PasswordEncoder`. Logs id and email only. |
+| Valid, no `ADMIN`, email belongs to a non-admin account | Startup fails ("… already belongs to an existing non-admin account …"). The account is not promoted and its password is not touched. |
+
+The insert is one short transaction (`saveAndFlush`); hashing happens before it. **Concurrency:** check ("any admin?")
+and insert are not atomic. Simultaneous starts with the *same* email still create one account: `uk_users_email`
+admits one insert, and the loser finds an `ADMIN` with that email and treats bootstrap as done (tested with 6
+concurrent calls). Simultaneous first starts with *different* emails could create two admins; no schema constraint
+limits the number of admins, and v1 runs one backend instance, so none was added (it would need a migration).
+The `test` profile blanks both settings, so a developer's `backend/.env` never creates accounts during tests.
+
+**Role changes (Q-04).** Organisers are existing customer accounts promoted by an administrator; there is no organiser
+self-registration. `PATCH /api/v1/admin/users/{id}/role` `{"role": "ORGANISER" | "CUSTOMER"}`:
+
+1. `/api/v1/admin/**` admits only `ROLE_ADMIN` (T017): other roles `403`, no/invalid token `401`.
+2. **`ChangeRoleRequest`** accepts exactly `CUSTOMER` or `ORGANISER` (`@Pattern` on a `String`, so `ADMIN`, unknown
+   names or other spellings give `400 VALIDATION_FAILED` with `errors[{field: "role"}]`, not a JSON parse error).
+   Other JSON properties (email, password, status, …) are not bound. Malformed JSON / non-numeric id → `400
+   INVALID_REQUEST`.
+3. **`UserRoleService.changeRole(CurrentUser.id(), id, role)`** (one transaction):
+   - `ADMIN` is never assignable (also enforced here, `403`): the bootstrap is the only way to create an admin.
+   - Own account → `403 ACCESS_DENIED` "Administrators cannot change their own role." (prevents self-lock-out).
+   - Unknown id → `404 NOT_FOUND`.
+   - Target is another `ADMIN` → `403 ACCESS_DENIED`: admins cannot be created through the API, so demoting one could
+     not be undone through it.
+   - Otherwise `User.changeRole` (sets role and `updatedAt`; same role = no change). Logged: target id, old and new
+     role, admin id.
+4. `200` with the target's `UserResponse` (same 6 safe fields as registration and `/users/me`).
+
+**Tokens are not updated.** The `role` claim is written at login, so the changed user keeps their old role in
+existing tokens until they expire (≤ 60 min) and must log in again for the new one. There is no revocation or
+refresh (D-06). `/users/me` already shows the new database role.
 
 ## 8. HTTP request flow
 

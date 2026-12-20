@@ -229,6 +229,7 @@ Backend variables:
 | `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
 | `LOG_STRUCTURED_FORMAT` | *(empty)* | Running application | Empty: readable text logs. `logstash`, `ecs` or `gelf`: one JSON object per log line (Spring Boot structured logging) |
 | `JWT_SECRET` | *(none, required)* | Running application | HS256 key for login tokens: base64 of at least 32 random bytes (see above). Startup fails with `JWT signing key is not configured`, `JWT_SECRET is not valid base64` or `JWT_SECRET is too short` otherwise. Token lifetime is the non-secret property `tixrush.jwt.access-token-ttl` (default `PT60M`) |
+| `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | *(empty: no bootstrap)* | Running application | Optional first administrator (see above). Set both or neither. If no `ADMIN` exists, one `ADMIN`/`ACTIVE` account is created at startup; an existing admin is never changed. Ignored by automated tests |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | Running application | Comma-separated exact browser origins allowed to call `/api/**` cross-origin; spaces around entries are trimmed. Wildcards (`*`), paths and malformed values fail startup. Set but empty = no cross-origin access |
 
 The backend listens on port `8080`.
@@ -264,6 +265,13 @@ $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create
 `JWT_SECRET` signs login tokens. Anyone who knows it can forge tokens, so keep it private, never commit or share it,
 and use a different one in any deployed environment. Changing it only means everyone has to log in again. Automated
 tests generate their own random key and never read yours.
+
+**Optional: first administrator account (T018).** To get an `ADMIN` account, also fill in
+**`ADMIN_BOOTSTRAP_EMAIL`** and **`ADMIN_BOOTSTRAP_PASSWORD`** (both, or neither). Use an email that is not registered
+yet and your own password (8+ characters, at most 72 bytes; never commit or share it). On the next start, if no admin
+exists yet, the backend creates one and logs `Admin bootstrap: created administrator account id=…, email=…` (never the
+password). Once an admin exists the two values are ignored and never change that account, so you can delete the
+password line afterwards. Leave both empty to skip.
 
 Leave the other lines unchanged unless your MySQL setup is different. Save and close. Git ignores `backend/.env`, so
 never rename it or copy it elsewhere in the repository.
@@ -360,6 +368,9 @@ only `GET /actuator/health` is public and `/actuator/info` answers `401`. Stop t
 | `Database password is not configured: set DB_PASSWORD in backend/.env ...` | `backend/.env` is missing, `DB_PASSWORD` is empty, or you started the backend from the wrong folder. `cd backend` first, then check the file. |
 | `JWT signing key is not configured` / `JWT_SECRET is not valid base64` / `JWT_SECRET is too short` | Add or fix `JWT_SECRET` in `backend/.env` (see [Setting up `backend/.env`](#setting-up-backendenv)). **If the file looks right but the error stays**, a `JWT_SECRET` environment variable is overriding it (environment variables win over `.env`). Check with `[Environment]::GetEnvironmentVariable('JWT_SECRET','User')` and `$env:JWT_SECRET`; remove a stray one with `[Environment]::SetEnvironmentVariable('JWT_SECRET', $null, 'User')`, then open a **new** terminal. |
 | `Access denied for user 'tixrush_app'@'localhost' (using password: YES)` | The password in `backend/.env` doesn't match the MySQL account. Test it with `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p`. See `database/README.md` if the account was created earlier with a different password. |
+| `Admin bootstrap is only partially configured …` | Only one of `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` is set. Set both, or empty both. |
+| `Admin bootstrap: ADMIN_BOOTSTRAP_… is invalid (…)` | The value breaks a registration rule (shown in brackets): valid email; password 8+ characters, at most 72 bytes. |
+| `Admin bootstrap failed: the email configured in ADMIN_BOOTSTRAP_EMAIL already belongs to an existing non-admin account …` | That email is already a customer/organiser account. Bootstrap never promotes existing accounts: choose an unregistered email, or empty both variables. |
 | `Communications link failure` / `Connection refused` | MySQL isn't running. Check `Get-Service MySQL84` and see `database/README.md` → Troubleshooting. |
 | `Unknown database 'tixrush_db'` | The database setup script hasn't been run. |
 | `Port 8080 was already in use` | Another backend instance is still running. Stop it, or find it with `Get-NetTCPConnection -LocalPort 8080`. |
@@ -431,12 +442,14 @@ Implemented endpoints:
 | `POST /api/v1/auth/register` | Public | `201` `{id, email, displayName, role: "CUSTOMER", status: "ACTIVE", createdAt}`. `400 VALIDATION_FAILED` for invalid input (email format and at most 254 characters; password at least 8 characters and at most 72 **UTF-8 bytes**; display name at most 100 characters). `409 EMAIL_ALREADY_REGISTERED` if the email, ignoring case and surrounding spaces, is taken. The role is always `CUSTOMER`. |
 | `POST /api/v1/auth/login` | Public | `200` `{accessToken, tokenType: "Bearer", expiresAt}`. Send the token as `Authorization: Bearer <accessToken>`; it is valid for 60 minutes and there is no refresh token. `401 INVALID_CREDENTIALS` (the same response for an unknown email and a wrong password), `403 ACCOUNT_SUSPENDED` (correct password, suspended account), `400 VALIDATION_FAILED` (missing fields). |
 | `GET /api/v1/users/me` | Bearer token, any role | `200` `{id, email, displayName, role, status, createdAt}` of the **caller** (the token's user; no id can be passed). `404 NOT_FOUND` if the account no longer exists. |
-| `/api/v1/admin/**` | Bearer token, role `ADMIN` | No endpoints yet (T018+). Any other role gets `403 ACCESS_DENIED`. |
+| `PATCH /api/v1/admin/users/{id}/role` | Bearer token, role `ADMIN` | Body `{"role": "ORGANISER"}` or `{"role": "CUSTOMER"}` (organiser provisioning: organisers are promoted customers; there is no organiser sign-up). `200` with the user's profile (same fields as `/users/me`). `400 VALIDATION_FAILED` for any other value, **including `ADMIN`**; `403 ACCESS_DENIED` for your own account (an admin cannot demote themselves) or another admin's account; `404 NOT_FOUND` for an unknown id. |
+| Other `/api/v1/admin/**` | Bearer token, role `ADMIN` | No further endpoints yet (T019+). Any other role gets `403 ACCESS_DENIED`. |
 | `/api/v1/organiser/**` | Bearer token, role `ORGANISER` | No endpoints yet (T021+). Any other role, **including `ADMIN`**, gets `403 ACCESS_DENIED`. |
 | Any other `/api/**` or `/actuator/info` | Bearer token | Requests without a valid token (missing, malformed, expired, wrongly signed) get `401 UNAUTHENTICATED` as a ProblemDetail. |
 
 The role comes only from the signed token, which carries the role stored in the database at login time. After a
-role change, the user must log in again to use the new role.
+role change (for example a promotion to `ORGANISER`), the user must log in again to use the new role; tokens issued
+before the change keep the old role until they expire (at most 60 minutes).
 
 ## Roadmap and implementation status
 
@@ -444,7 +457,7 @@ role change, the user must log in again to use the new role.
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; admin bootstrap and organiser provisioning next (T018) |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user management next (T019) |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |

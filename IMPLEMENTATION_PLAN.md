@@ -230,7 +230,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` | backend tests | `tixrush_test_db` connection | T004 |
 | `JWT_SECRET` | backend | HS256 signing key: base64 (standard alphabet) of ≥ 32 random bytes. Required, no default: missing/blank/non-base64/short → startup fails with a message naming the variable, never the value. Bound to `tixrush.jwt.secret`; token lifetime is the non-secret `tixrush.jwt.access-token-ttl` (default `PT60M`, max `PT24H`). Tests generate a random key per JVM (`TestJwtSecretInitializer`) | T016 |
 | `CORS_ALLOWED_ORIGINS` | backend | Comma-separated exact browser origins for `/api/**` (default `http://localhost:3000`; entries trimmed; `*`, paths or malformed values fail startup; set-but-empty = no cross-origin access). Bound to `tixrush.cors.allowed-origins` | T014 |
-| `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
+| `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account. Both empty (default) = off; only one set, invalid values (registration rules) or an email owned by a non-admin account → startup fails without showing values. Creates one `ADMIN`/`ACTIVE` account only if no admin exists; never modifies an existing one. Bound to `tixrush.identity.admin-bootstrap.email`/`.password`; blanked by the `test` profile | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
 | `LOG_STRUCTURED_FORMAT` | backend | Optional JSON console logging (`logstash`, `ecs`, `gelf`); empty = text (default) | T011 |
 | `BACKEND_API_BASE_URL` | frontend (server-only) | Backend base address, e.g. `http://localhost:8080` (no `/api/v1`; the API client appends paths) | T006 |
@@ -269,7 +269,7 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 | Q-01 | Confirm the BFF cookie session (D-07) vs token-in-memory with CORS. | BFF cookie. | T064 |
 | Q-02 | Platform currency (single currency). | `LKR` unless you prefer `USD`; stored as config, displayed with `Intl.NumberFormat`. | T021 |
 | Q-03 | Default hold duration, payment timeout, max payment attempts, max quantity per request. | 10 min, 2 min, 3, 10. | T035 / T046 |
-| Q-04 | Can organisers self-register, or are they created/promoted by an admin? | Admin promotes an existing customer account (T018/T019). | T018 |
+| Q-04 | Can organisers self-register, or are they created/promoted by an admin? | **Resolved (T018):** an admin promotes an existing customer account (`PATCH /api/v1/admin/users/{id}/role`); no organiser self-registration. | T018 |
 | Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | Yes — organisers own both events and flash sales. | T024 |
 | Q-06 | One ticket per unit or one ticket per order? (FR-29 allows either.) | One ticket per unit. | T050 |
 | Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | Allow cancellation; mark sale CANCELLED; refunds out of scope; show orders as "event cancelled". | T027 |
@@ -327,7 +327,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T015 | Customer registration endpoint | Must | COMPLETED |
 | T016 | Login and JWT issuance | Must | COMPLETED |
 | T017 | JWT authentication, roles and `/users/me` | Must | COMPLETED |
-| T018 | Admin bootstrap and organiser provisioning | Must | NOT STARTED |
+| T018 | Admin bootstrap and organiser provisioning | Must | COMPLETED |
 | T019 | Admin user management API | Must | NOT STARTED |
 | T020 | OpenAPI / Swagger UI | Should | NOT STARTED |
 | T021 | Events and ticket categories schema | Must | NOT STARTED |
@@ -1189,7 +1189,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     no organiser/admin endpoints exist yet, so the role rules are proven with test-only endpoints and unmapped paths.
 
 #### T018 — Admin bootstrap and organiser provisioning
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T017
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T017
 - **Objective:** Create the first admin without hard-coded credentials; let admins create organisers (Q-04).
 - **Scope:** Startup runner: if `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` set and no admin exists, create one
   (idempotent, logs email only); `PATCH /api/v1/admin/users/{id}/role` {role}.
@@ -1200,6 +1200,45 @@ exist at the time). The global definition of done (§7) applies to every task in
   promote Alice: `Invoke-RestMethod -Method Patch -Uri http://localhost:8080/api/v1/admin/users/<aliceId>/role -Headers @{Authorization="Bearer $adminToken"} -ContentType 'application/json' -Body '{"role":"ORGANISER"}'`
   → role `ORGANISER`; Alice must log in again to get a token with the new role.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-20):**
+  - Bootstrap: `identity.api.AdminBootstrapProperties` (`tixrush.identity.admin-bootstrap.*`, D-25 module prefix;
+    `toString` hides the password) and `AdminBootstrapRunner` (`ApplicationRunner`; validates with `RegisterRequest`'s
+    exact constraints via `Validator.validateValue`, so the rules are not duplicated; placed in `api` as an inbound
+    adapter). Neither set → no-op; one set → startup fails naming the missing variable; invalid → fails naming
+    variable + rule, never the value. `identity.application.AdminBootstrapService`: `existsByRole(ADMIN)` → no-op
+    (never modifies an existing account); else BCrypt-hash (outside any transaction) and `saveAndFlush` a new
+    `ADMIN`/`ACTIVE` "Administrator"; on `uk_users_email` violation: that email is an `ADMIN` → concurrent bootstrap,
+    done; otherwise → `IllegalStateException` "…already belongs to an existing non-admin account…" (no promotion, no
+    password overwrite). **Concurrency limit (documented, not hidden):** same-email concurrent starts create one admin
+    (unique key; tested with 6 threads); concurrent *first* starts with *different* emails could create two admins
+    (no "single admin" constraint; v1 runs one instance; would need a migration). `test` profile blanks both settings.
+  - Role change: `User.changeRole(Role, Instant)` (role + `updatedAt`, no-op for the same role, rejects null / time
+    before creation). `UserRepository.existsByRole`. `identity.application.UserRoleService` (`@Transactional`):
+    assignable roles `CUSTOMER`, `ORGANISER` only; own account → `403 ACCESS_DENIED`; unknown → `404`; target is an
+    `ADMIN` → `403 ACCESS_DENIED` (**policy decision in T018:** admins cannot be created through the API, so demoting
+    one could not be undone through it). `identity.api.AdminUserRoleController` `PATCH /api/v1/admin/users/{id}/role`
+    with `ChangeRoleRequest` (`String role`, `@NotBlank @Pattern("CUSTOMER|ORGANISER")` → `400 VALIDATION_FAILED` for
+    `ADMIN`/unknown/lower-case; other body fields not bound); acting admin from `CurrentUser.id()`; returns
+    `UserResponse`. Admin-only through the existing T017 URL rule (no security change).
+  - Tokens: unchanged. A role change takes effect at the user's next login; existing tokens keep their role until
+    expiry (≤ 60 min). No revocation/refresh (D-06).
+  - No migration (the `ck_users_role` CHECK already allows all three roles), no new dependency. New env vars were
+    already listed in §5.2; added to `backend/.env.example` (empty placeholders).
+  - Tests: unit — `UserTest` (+3), `AdminBootstrapServiceTest` (5), `AdminBootstrapRunnerTest` (17),
+    `UserRoleServiceTest` (9), `AdminUserRoleControllerTest` (18). Integration (`tixrush_test_db`) —
+    `AdminBootstrapIT` (8: each scenario starts the whole application separately via `SpringApplicationBuilder` with
+    command-line settings, so neither the context cache nor `backend/.env` affects it: not configured; `ADMIN_BOOTSTRAP_*`
+    ignored under the test profile; create one admin (normalised email, ACTIVE, `{bcrypt}` hash matching, log has
+    email but no password/hash) then three restarts (same, different, no settings) leave it byte-identical; existing
+    admin keeps its password; customer email → startup fails, customer unchanged; partial and invalid settings fail
+    without values in the log; 6 concurrent bootstraps → one admin), `AdminUserRoleApiIT` (11: promote/demote, only
+    role and `updated_at` change, other body fields ignored, several targets, self-change 403, `ADMIN` 400, other admin
+    403, customer/organiser 403, 401, invalid roles 400, 404, correlation IDs, old token keeps old role / new login gets
+    `ORGANISER`).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **396 unit tests** (was 344);
+    `.\mvnw.cmd clean verify` → exit 0, **396 unit + 71 integration tests** (was 52); Flyway connected only to
+    `tixrush_test_db`; build log contains no bootstrap password, no BCrypt hash, no generated password.
+  - Manual verification by the user: instructions in the T018 report; not performed by Claude.
 
 #### T019 — Admin user management API
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T018
@@ -2118,3 +2157,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T016 COMPLETED: `POST /api/v1/auth/login` (HS256 JWT: sub, role, iat, exp; 60 min), `JWT_SECRET` validated at startup, bearer-token validation with ProblemDetail 401s. **Scope moved:** resource-server JWT decoding from T017 to T016 (requested in the T016 prompt); T017 scope updated accordingly. §5.2 `JWT_SECRET` row detailed. No decisions changed. |
 | 2026-12-20 | T016 follow-up (user's manual run): startup failed with `JWT_SECRET is not valid base64` although `backend/.env` was valid; cause: a stray user-level Windows `JWT_SECRET` environment variable (not base64) overriding `.env`. Documented in README troubleshooting. Also corrected the documented key-generation command (README, `.env.example`, T016 manual step, `JwtConfiguration` hint): `Get-Random` is not cryptographically secure → `RandomNumberGenerator`. No code behaviour changed. |
 | 2026-12-20 | T017 COMPLETED: `role` claim → `ROLE_*` (allow-list, `FACTOR_BEARER` kept), URL rules `/api/v1/admin/**` → ADMIN, `/api/v1/organiser/**` → ORGANISER (no role hierarchy: admins get 403 on organiser paths, per §5.1), `GET /api/v1/users/me`, `CurrentUser` helper. No migration, dependency or env var. No decisions changed. |
+| 2026-12-20 | T018 COMPLETED: optional first-admin bootstrap from `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` (no-op if an admin exists; partial/invalid/colliding settings fail startup), `PATCH /api/v1/admin/users/{id}/role` (CUSTOMER ↔ ORGANISER only; no self-change; other admins not changeable). Q-04 resolved. §5.2 row detailed. Policy decision: `ADMIN` is never assignable or removable through the API. No migration. |

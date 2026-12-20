@@ -115,6 +115,45 @@ class UserTest {
     }
 
     @Test
+    void changeRoleChangesOnlyRoleAndUpdatedAt() {
+        User user = newUser();
+        Instant later = NOW.plusSeconds(60);
+
+        assertThat(user.changeRole(Role.ORGANISER, later)).isTrue();
+
+        assertThat(user.getRole()).isEqualTo(Role.ORGANISER);
+        assertThat(user.getUpdatedAt()).isEqualTo(later);
+        assertThat(user.getCreatedAt()).isEqualTo(NOW);
+        assertThat(user.getEmail().value()).isEqualTo("alice@example.com");
+        assertThat(user.getPasswordHash()).isEqualTo(HASH);
+        assertThat(user.getDisplayName()).isEqualTo("Alice");
+        assertThat(user.getStatus()).isEqualTo(UserStatus.ACTIVE);
+    }
+
+    @Test
+    void changeRoleToTheCurrentRoleChangesNothing() {
+        User user = newUser();
+
+        assertThat(user.changeRole(Role.CUSTOMER, NOW.plusSeconds(60))).isFalse();
+
+        assertThat(user.getRole()).isEqualTo(Role.CUSTOMER);
+        assertThat(user.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void changeRoleRejectsNullAndTimeBeforeCreationWithoutChangingTheUser() {
+        User user = newUser();
+
+        assertThatIllegalArgumentException().isThrownBy(() -> user.changeRole(null, NOW));
+        assertThatIllegalArgumentException().isThrownBy(() -> user.changeRole(Role.ORGANISER, null));
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> user.changeRole(Role.ORGANISER, NOW.minusNanos(1000)))
+                .withMessageContaining("before createdAt");
+        assertThat(user.getRole()).isEqualTo(Role.CUSTOMER);
+        assertThat(user.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
     void toStringNeverContainsThePasswordHashOrEmail() {
         assertThat(newUser().toString()).doesNotContain(HASH).doesNotContain("alice@example.com");
     }
