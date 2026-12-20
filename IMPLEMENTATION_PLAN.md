@@ -228,7 +228,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 |---|---|---|---|
 | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | backend | Main database connection (`DB_PASSWORD` has no default) | existing |
 | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` | backend tests | `tixrush_test_db` connection | T004 |
-| `JWT_SECRET` | backend | HS256 signing key (≥ 32 random bytes, base64) | T016 |
+| `JWT_SECRET` | backend | HS256 signing key: base64 (standard alphabet) of ≥ 32 random bytes. Required, no default: missing/blank/non-base64/short → startup fails with a message naming the variable, never the value. Bound to `tixrush.jwt.secret`; token lifetime is the non-secret `tixrush.jwt.access-token-ttl` (default `PT60M`, max `PT24H`). Tests generate a random key per JVM (`TestJwtSecretInitializer`) | T016 |
 | `CORS_ALLOWED_ORIGINS` | backend | Comma-separated exact browser origins for `/api/**` (default `http://localhost:3000`; entries trimmed; `*`, paths or malformed values fail startup; set-but-empty = no cross-origin access). Bound to `tixrush.cors.allowed-origins` | T014 |
 | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
@@ -325,7 +325,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T013 | Users table and persistence | Must | COMPLETED |
 | T014 | Spring Security baseline | Must | COMPLETED |
 | T015 | Customer registration endpoint | Must | COMPLETED |
-| T016 | Login and JWT issuance | Must | NOT STARTED |
+| T016 | Login and JWT issuance | Must | COMPLETED |
 | T017 | JWT authentication, roles and `/users/me` | Must | NOT STARTED |
 | T018 | Admin bootstrap and organiser provisioning | Must | NOT STARTED |
 | T019 | Admin user management API | Must | NOT STARTED |
@@ -1070,7 +1070,63 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T016 — Login and JWT issuance
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T015
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T015
+- **Scope change (2026-12-20, requested in the T016 prompt):** bearer-token **validation** (resource-server JWT
+  decoding, ProblemDetail 401s for missing/malformed/expired/wrongly signed tokens) moved here from T017, so issued
+  tokens can be verified end to end. T017 keeps: `role` → `ROLE_*` authorities, URL role rules, `/users/me`, current
+  user helper. No role-based authorisation was added in T016.
+- **Implementation notes (2026-12-20):**
+  - `pom.xml`: `spring-boot-starter-security-oauth2-resource-server` (Boot 4 name; the old
+    `spring-boot-starter-oauth2-resource-server` is also managed), no version → Spring Security 7.2.1
+    `oauth2-resource-server`/`oauth2-jose`, Nimbus JOSE 10.9.1. No other JWT library.
+  - `shared.security.JwtProperties` (`tixrush.jwt.secret` ← `JWT_SECRET`, `tixrush.jwt.access-token-ttl` default
+    60 min, positive, ≤ 24 h; `toString` hides the secret). `JwtConfiguration` (imports `SharedKernelConfiguration` for
+    the `Clock`): `SecretKey` bean (validated in the bean method, **not** during binding, so a malformed value is
+    never echoed by Boot's bind-failure report), `NimbusJwtEncoder` (HS256) and `NimbusJwtDecoder` (HS256 only;
+    `JwtTimestampValidator` on the injected UTC `Clock`, default 60 s skew, `allowEmptyExpiryClaim=false`; `exp` and
+    `sub` required).
+  - `SecurityConfiguration`: `oauth2ResourceServer` with that decoder, **`ProblemDetailSecurityHandler` as the
+    resource server's entry point and access-denied handler** (negative check: without it a malformed token got
+    Spring's default response without a ProblemDetail body; 2 tests failed); header-only bearer resolution,
+    **ignored on `/api/v1/auth/**`** (a stale token must not block login/registration). Public/protected rules
+    unchanged.
+  - `GlobalExceptionHandler`: any 401 `BusinessException` gets `WWW-Authenticate: Bearer` (login 401s included);
+    `ProblemDetailSecurityHandler` no longer sets it itself (one header, one place).
+  - `identity.application.AccessTokenIssuer`: claims exactly `sub` (user id), `role` (DB role), `iat`, `exp`
+    (`iat` from `Clock`, whole seconds; `exp = iat + ttl`), header `alg: HS256`; returns `IssuedAccessToken`
+    (`toString` hides the value). `LoginService` (not `@Transactional`): `EmailAddress.of` → `findByEmail` →
+    `PasswordEncoder.matches` → status. Unknown/malformed email, wrong password and > 72-byte passwords → identical
+    `401 INVALID_CREDENTIALS` ("Invalid email or password."); dummy BCrypt comparison when no user exists; correct
+    password + `SUSPENDED` → `403 ACCOUNT_SUSPENDED` (no token); suspended + wrong password → 401. Logs user ids only.
+  - `identity.api`: `LoginController` (`POST /api/v1/auth/login`, `200`), `LoginRequest` (`@NotBlank` only),
+    `LoginResponse` `{accessToken, tokenType: "Bearer", expiresAt}`. Spring Security's `Cache-Control: no-store`
+    applies.
+  - **Spring Security 7 finding:** bearer authentication grants the authority `FACTOR_BEARER` (multi-factor
+    support). It is not a role; T017's role mapping adds `ROLE_*` alongside it.
+  - Test support: `TestJwtSecretInitializer` (test `spring.factories`) gives every Spring Boot test context a random
+    key; no key is committed. `backend/.env.example`: `JWT_SECRET=` placeholder with generation command and warnings.
+    The user's local `backend/.env` was **not** modified (it has no `JWT_SECRET` yet; the backend will not start
+    until one is added).
+  - Tests: unit — `JwtConfigurationTest` (12), `JwtDecoderValidationTest` (7), `AccessTokenIssuerTest` (5),
+    `LoginServiceTest` (8), `LoginControllerTest` (7), `BearerTokenAuthenticationWebTest` (6: valid token → principal
+    `sub`; 8 bad-token kinds (missing, malformed, empty, expired, foreign key, `alg: none`, tampered, Basic) →
+    identical 401 bodies with matching correlation IDs and one `WWW-Authenticate`; query/form tokens ignored; tokens
+    ignored on auth paths; authorities = `FACTOR_BEARER` only). Integration — `LoginApiIT` (8: register → login →
+    token `sub` = DB id, claims exactly sub/role/iat/exp, 60-minute lifetime; token opens `/actuator/info`, unknown
+    protected path 401 → 404 with token, tampered → 401; normalised email; DB role `ORGANISER` wins over request
+    `role: ADMIN`; unknown vs wrong password byte-identical bodies and same headers; suspended → 403 without token,
+    wrong password → 401; reactivated → 200; login creates no users; log has no token, password or secret).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **281 unit tests** (was 236);
+    `.\mvnw.cmd clean verify` → exit 0, **281 unit + 43 integration tests** (was 35), no generated security password.
+  - Runtime check by Claude (packaged jar, port 18080, **`tixrush_test_db`** via `DB_*` overrides, random
+    `JWT_SECRET` in the process environment only; stopped and test rows removed afterwards): no `JWT_SECRET` → exit 1,
+    "JWT signing key is not configured…"; 16-byte key → exit 1, "JWT_SECRET is too short…"; with a valid key:
+    register 201; login with `" ALICE@example.com "` + `role: ADMIN` → 200, payload
+    `{"sub":"1","role":"CUSTOMER","exp":…,"iat":…}`; `/actuator/info` 200 with token, 401 ProblemDetail without or
+    with a corrupted token; wrong password and unknown email → identical bodies; suspended → 403
+    `ACCOUNT_SUSPENDED`; health 200. Log: no token, secret, password or generated password; only "Login
+    succeeded/failed/rejected" lines with user ids.
+  - Manual verification by the user is recommended (instructions in the T016 report); it does not block completion.
 - **Objective:** FR-02 token issuance (D-06).
 - **Scope:** Add Boot-4 OAuth2 Resource Server starter (Nimbus JOSE); `JWT_SECRET` config (fail fast if missing/short);
   `POST /api/v1/auth/login` → `{accessToken, tokenType:"Bearer", expiresAt}`; claims `sub` (user id), `role`, `iat`,
@@ -1087,7 +1143,8 @@ exist at the time). The global definition of done (§7) applies to every task in
 #### T017 — JWT authentication, roles and `/users/me`
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T016
 - **Objective:** Validate tokens and enforce roles (FR-02/FR-03).
-- **Scope:** Resource-server JWT decoding; map `role` claim to `ROLE_*` authorities; `GET /api/v1/users/me`; URL rules:
+- **Scope:** ~~Resource-server JWT decoding~~ (moved to T016, done); map `role` claim to `ROLE_*` authorities (keep
+  Spring Security 7's `FACTOR_BEARER`); `GET /api/v1/users/me`; URL rules:
   `/api/v1/organiser/**` → ORGANISER, `/api/v1/admin/**` → ADMIN; helper to obtain the current user id.
 - **Acceptance criteria:** Expired/tampered tokens → 401; customer calling organiser/admin paths → 403; `/users/me`
   returns the caller only.
@@ -2024,3 +2081,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T012 COMPLETED: the user pushed the type-generation fix and confirmed both Backend CI and Frontend CI green on GitHub Actions. T013 COMPLETED: `V2__create_users.sql`, `User`/`Role`/`UserStatus`/`EmailAddress`, `UserRepository`; §4.1 `users` row refined (explicit `utf8mb4_0900_as_ci` email collation, CHECKs, column sizes). Recorded the MySQL CHECK-violation exception-translation finding (T013 notes, `docs/architecture.md` §3). No decisions changed; no other tasks changed. |
 | 2026-12-19 | T014 COMPLETED: Spring Security baseline in `shared.security` (stateless chain, public paths, CORS from `CORS_ALLOWED_ORIGINS`, 401/403 ProblemDetails via the existing `GlobalExceptionHandler`, bcrypt-only `DelegatingPasswordEncoder`); Boot's `UserDetailsServiceAutoConfiguration` excluded; §5.2 `CORS_ALLOWED_ORIGINS` row detailed. Note added to T015 (BCrypt 72-byte limit). No decisions changed. |
 | 2026-12-20 | T015 COMPLETED: `POST /api/v1/auth/register` (customer only; password ≥ 8 characters and ≤ 72 UTF-8 bytes; duplicate email → 409 via `uk_users_email` name matching, also under concurrency). D-03 clarified in `docs/architecture.md` §3 (api may read own domain value types/constants). No decisions changed; no other tasks changed. |
+| 2026-12-20 | T016 COMPLETED: `POST /api/v1/auth/login` (HS256 JWT: sub, role, iat, exp; 60 min), `JWT_SECRET` validated at startup, bearer-token validation with ProblemDetail 401s. **Scope moved:** resource-server JWT decoding from T017 to T016 (requested in the T016 prompt); T017 scope updated accordingly. §5.2 `JWT_SECRET` row detailed. No decisions changed. |

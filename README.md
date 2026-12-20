@@ -99,9 +99,9 @@ The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTA
 | Layer | Technology (versions as currently in the repository) |
 |---|---|
 | Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10; Vitest 5 + React Testing Library 16 (jsdom) for unit tests |
-| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator), Maven wrapper |
+| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator, Bean Validation), Spring Security 7.2 (OAuth2 Resource Server, HS256 JWT via Nimbus JOSE), Maven wrapper; CI on GitHub Actions |
 | Database | MySQL Community Server 8.4 LTS (InnoDB), Flyway 12 schema migrations |
-| Planned additions | Spring Security + JWT, Bean Validation, Playwright, k6, GitHub Actions |
+| Planned additions | Playwright, k6 |
 | Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
 
 ## Architecture
@@ -228,6 +228,7 @@ Backend variables:
 | `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
 | `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
 | `LOG_STRUCTURED_FORMAT` | *(empty)* | Running application | Empty: readable text logs. `logstash`, `ecs` or `gelf`: one JSON object per log line (Spring Boot structured logging) |
+| `JWT_SECRET` | *(none, required)* | Running application | HS256 key for login tokens: base64 of at least 32 random bytes (see above). Startup fails with `JWT signing key is not configured`, `JWT_SECRET is not valid base64` or `JWT_SECRET is too short` otherwise. Token lifetime is the non-secret property `tixrush.jwt.access-token-ttl` (default `PT60M`) |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | Running application | Comma-separated exact browser origins allowed to call `/api/**` cross-origin; spaces around entries are trimmed. Wildcards (`*`), paths and malformed values fail startup. Set but empty = no cross-origin access |
 
 The backend listens on port `8080`.
@@ -252,8 +253,19 @@ notepad .env
 ```
 
 In `notepad`, fill in **`DB_PASSWORD`** and **`TEST_DB_PASSWORD`**. Both are the `tixrush_app` password you chose
-when running the database setup script. Leave the other lines unchanged unless your MySQL setup is different. Save
-and close. Git ignores `backend/.env`, so never rename it or copy it elsewhere in the repository.
+when running the database setup script. Also fill in **`JWT_SECRET`** (since T016 the backend does not start without
+it): generate your own random key in PowerShell and paste the output after `JWT_SECRET=`:
+
+```powershell
+[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+```
+
+`JWT_SECRET` signs login tokens. Anyone who knows it can forge tokens, so keep it private, never commit or share it,
+and use a different one in any deployed environment. Changing it only means everyone has to log in again. Automated
+tests generate their own random key and never read yours.
+
+Leave the other lines unchanged unless your MySQL setup is different. Save and close. Git ignores `backend/.env`, so
+never rename it or copy it elsewhere in the repository.
 
 **Why the same account but two databases?** The `tixrush_app` account is allowed to use only `tixrush_db` and
 `tixrush_test_db` (see `database/README.md`). The running application uses `tixrush_db`. Automated tests run with the
@@ -275,7 +287,7 @@ Copy-Item .env.example .env.local
 Git ignores `frontend/.env.local`. Restart `npm run dev` after changing it. There is deliberately no
 `NEXT_PUBLIC_` version of the backend address, so the browser never receives it directly.
 
-More backend variables are planned, including `JWT_SECRET` and `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
+More backend variables are planned, including `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
 and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
 Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
@@ -345,6 +357,7 @@ only `GET /actuator/health` is public and `/actuator/info` answers `401`. Stop t
 | Message | Cause and fix |
 |---|---|
 | `Database password is not configured: set DB_PASSWORD in backend/.env ...` | `backend/.env` is missing, `DB_PASSWORD` is empty, or you started the backend from the wrong folder. `cd backend` first, then check the file. |
+| `JWT signing key is not configured` / `JWT_SECRET is not valid base64` / `JWT_SECRET is too short` | Add or fix `JWT_SECRET` in `backend/.env` (see [Setting up `backend/.env`](#setting-up-backendenv)). |
 | `Access denied for user 'tixrush_app'@'localhost' (using password: YES)` | The password in `backend/.env` doesn't match the MySQL account. Test it with `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p`. See `database/README.md` if the account was created earlier with a different password. |
 | `Communications link failure` / `Connection refused` | MySQL isn't running. Check `Get-Service MySQL84` and see `database/README.md` → Troubleshooting. |
 | `Unknown database 'tixrush_db'` | The database setup script hasn't been run. |
@@ -370,8 +383,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (236 tests at T015), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (236 unit + 35 integration tests at T015) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (281 tests at T016), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (281 unit + 43 integration tests at T016) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -415,6 +428,8 @@ Implemented endpoints:
 | Method and path | Access | Result |
 |---|---|---|
 | `POST /api/v1/auth/register` | Public | `201` `{id, email, displayName, role: "CUSTOMER", status: "ACTIVE", createdAt}`. `400 VALIDATION_FAILED` for invalid input (email format and at most 254 characters; password at least 8 characters and at most 72 **UTF-8 bytes**; display name at most 100 characters). `409 EMAIL_ALREADY_REGISTERED` if the email, ignoring case and surrounding spaces, is taken. The role is always `CUSTOMER`. |
+| `POST /api/v1/auth/login` | Public | `200` `{accessToken, tokenType: "Bearer", expiresAt}`. Send the token as `Authorization: Bearer <accessToken>`; it is valid for 60 minutes and there is no refresh token. `401 INVALID_CREDENTIALS` (the same response for an unknown email and a wrong password), `403 ACCOUNT_SUSPENDED` (correct password, suspended account), `400 VALIDATION_FAILED` (missing fields). |
+| Any other `/api/**` or `/actuator/info` | Bearer token | Requests without a valid token (missing, malformed, expired, wrongly signed) get `401 UNAUTHENTICATED` as a ProblemDetail. Role-based rules come in T017. |
 
 ## Roadmap and implementation status
 
@@ -422,7 +437,7 @@ Implemented endpoints:
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) done; no login or JWT yet |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role rules and `/users/me` next (T017) |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
@@ -442,8 +457,9 @@ Security principles that apply from the first feature onwards:
 
 - Passwords are hashed with Spring Security password encoders (BCrypt/Argon2).
 - **In place since T014:** the API is secure by default. Only `GET /actuator/health`, `/api/v1/auth/**` and `GET`
-  on the public catalogue paths are public; everything else returns `401` (`code: UNAUTHENTICATED`) until JWT
-  authentication exists (T016/T017). The backend is stateless (no session cookie), has no form login, HTTP Basic or
+  on the public catalogue paths are public; everything else needs a valid bearer token from
+  `POST /api/v1/auth/login` (T016) and otherwise returns `401` (`code: UNAUTHENTICATED`). Role rules follow in T017.
+  The backend is stateless (no session cookie), has no form login, HTTP Basic or
   generated default password, and only the origins in `CORS_ALLOWED_ORIGINS` may call it cross-origin. Details:
   [`docs/architecture.md`](docs/architecture.md) §6.
 - Secrets come from environment variables or ignored local files. Only `*.example` files are committed.

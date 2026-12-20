@@ -9,7 +9,6 @@ import com.tixrush.tixrush_backend.shared.api.GlobalExceptionHandler;
 import com.tixrush.tixrush_backend.shared.error.BusinessException;
 import com.tixrush.tixrush_backend.shared.error.ErrorCode;
 
-import org.springframework.http.HttpHeaders;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.AuthenticationEntryPoint;
@@ -36,22 +35,19 @@ public class ProblemDetailSecurityHandler implements AuthenticationEntryPoint, A
     static final String UNAUTHENTICATED_DETAIL = "Authentication is required to access this resource.";
     static final String ACCESS_DENIED_DETAIL = "You do not have permission to access this resource.";
 
-    /** RFC 9110 requires a challenge on every 401; the API uses bearer tokens (decision D-06). */
-    static final String BEARER_CHALLENGE = "Bearer";
-
     private final HandlerExceptionResolver handlerExceptionResolver;
 
     public ProblemDetailSecurityHandler(HandlerExceptionResolver handlerExceptionResolver) {
         this.handlerExceptionResolver = handlerExceptionResolver;
     }
 
-    /** 401: the request is not authenticated (or its authentication failed). */
+    /**
+     * 401: the request is not authenticated, or its bearer token is missing, malformed, expired or wrongly signed. All
+     * cases get the same generic body; {@code GlobalExceptionHandler} adds {@code WWW-Authenticate: Bearer}.
+     */
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response,
             AuthenticationException authException) throws IOException {
-        if (!response.isCommitted()) {
-            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, BEARER_CHALLENGE);
-        }
         write(request, response, new BusinessException(ErrorCode.UNAUTHENTICATED, UNAUTHENTICATED_DETAIL));
     }
 

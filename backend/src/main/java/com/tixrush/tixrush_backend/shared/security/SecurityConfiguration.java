@@ -11,12 +11,18 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -27,8 +33,14 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  *
  * <ul>
  *   <li><b>Stateless:</b> no HTTP session is created or used, and no request cache. Every request must carry its own
- *       credentials. (Bearer JWT authentication is added in T016/T017; until then no request can authenticate, so
- *       every protected path answers 401.)</li>
+ *       credentials.</li>
+ *   <li><b>Bearer JWT authentication</b> (T016, OAuth2 Resource Server): an {@code Authorization: Bearer <token>}
+ *       header is verified by the {@link JwtConfiguration} decoder (HS256 signature, {@code exp}, {@code sub}). A valid
+ *       token authenticates the request as principal {@code sub} (the user id). Missing, malformed, expired or wrongly
+ *       signed tokens get the same 401 ProblemDetail as any unauthenticated request. Tokens are read only from the
+ *       header (never from query parameters or form bodies) and are <b>ignored on {@code /api/v1/auth/**}</b>, so a
+ *       stale token cannot block registration or login. Mapping the {@code role} claim to authorities, and role rules,
+ *       come in T017.</li>
  *   <li><b>CSRF disabled</b> on purpose: CSRF attacks abuse credentials that the browser attaches automatically
  *       (session cookies, HTTP Basic). This API authenticates only with an explicit {@code Authorization: Bearer}
  *       header, which a cross-site page cannot make the browser send, and it creates no session cookie. If the API
@@ -42,7 +54,9 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  *       {@code /api/v1/flash-sales[/**]}; and error dispatches, so an error raised while handling an already
  *       authorised request is rendered rather than turned into a 401. <b>Everything else requires
  *       authentication.</b> Role rules are added in T017.</li>
- *   <li><b>401/403</b> are written as ProblemDetails by {@link ProblemDetailSecurityHandler}.</li>
+ *   <li><b>401/403</b> are written as ProblemDetails by {@link ProblemDetailSecurityHandler}, installed both as the
+ *       general entry point/access-denied handler and as the resource server's own (which otherwise defaults to
+ *       Spring's {@code BearerTokenAuthenticationEntryPoint} with an empty body).</li>
  *   <li><b>CORS</b> for {@code /api/**} from {@link CorsProperties} (exact origins only, no credentials).</li>
  * </ul>
  *
@@ -51,7 +65,11 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(CorsProperties.class)
+@Import(JwtConfiguration.class)
 public class SecurityConfiguration {
+
+    /** Paths where a bearer token is ignored: registration and login never need, and must not fail on, a token. */
+    static final String TOKENLESS_PATHS = "/api/v1/auth/**";
 
     static final String[] PUBLIC_CATALOGUE_GET_PATHS = {
             "/api/v1/events", "/api/v1/events/**", "/api/v1/flash-sales", "/api/v1/flash-sales/**"};
@@ -71,7 +89,7 @@ public class SecurityConfiguration {
     @Bean
     SecurityFilterChain apiSecurityFilterChain(HttpSecurity http,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver handlerExceptionResolver,
-            CorsConfigurationSource corsConfigurationSource) throws Exception {
+            CorsConfigurationSource corsConfigurationSource, JwtDecoder jwtDecoder) throws Exception {
         ProblemDetailSecurityHandler problemHandler = new ProblemDetailSecurityHandler(handlerExceptionResolver);
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -84,6 +102,11 @@ public class SecurityConfiguration {
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint(problemHandler)
                         .accessDeniedHandler(problemHandler))
+                .oauth2ResourceServer(resourceServer -> resourceServer
+                        .bearerTokenResolver(bearerTokenResolver())
+                        .authenticationEntryPoint(problemHandler)
+                        .accessDeniedHandler(problemHandler)
+                        .jwt(jwt -> jwt.decoder(jwtDecoder)))
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
@@ -91,6 +114,13 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.GET, PUBLIC_CATALOGUE_GET_PATHS).permitAll()
                         .anyRequest().authenticated());
         return http.build();
+    }
+
+    /** Reads {@code Authorization: Bearer} only (Spring's default), and not at all on {@link #TOKENLESS_PATHS}. */
+    static BearerTokenResolver bearerTokenResolver() {
+        DefaultBearerTokenResolver headerOnly = new DefaultBearerTokenResolver();
+        RequestMatcher tokenless = PathPatternRequestMatcher.pathPattern(TOKENLESS_PATHS);
+        return request -> tokenless.matches(request) ? null : headerOnly.resolve(request);
     }
 
     @Bean

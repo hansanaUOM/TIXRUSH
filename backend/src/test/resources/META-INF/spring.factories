@@ -1,4 +1,6 @@
-# Test classpath only (T009). Every Spring Boot test context (@SpringBootTest and slice tests) gets the
-# test-database guard, so no test can open a connection to a database whose name does not end with _test_db.
+# Test classpath only. Every Spring Boot test context (@SpringBootTest and slice tests) gets:
+#  - the test-database guard (T009): no test can open a connection to a database whose name does not end with _test_db;
+#  - a random JWT signing key per test JVM (T016): no key is committed, and a developer's JWT_SECRET is never used.
 org.springframework.context.ApplicationContextInitializer=\
-com.tixrush.tixrush_backend.testsupport.TestDatabaseGuard
+com.tixrush.tixrush_backend.testsupport.TestDatabaseGuard,\
+com.tixrush.tixrush_backend.testsupport.TestJwtSecretInitializer

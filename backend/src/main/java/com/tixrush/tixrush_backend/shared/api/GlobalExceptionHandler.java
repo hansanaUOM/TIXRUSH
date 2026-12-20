@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -76,11 +77,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             .comparing(FieldValidationError::field)
             .thenComparing(FieldValidationError::message);
 
+    /** RFC 9110 requires a challenge on every 401; the API authenticates with bearer tokens (decision D-06). */
+    public static final String BEARER_CHALLENGE = "Bearer";
+
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<Object> handleBusinessException(BusinessException ex, WebRequest request) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(ex.status(), ex.getMessage());
         body.setProperty(CODE_PROPERTY, ex.errorCode().name());
-        return handleExceptionInternal(ex, body, new HttpHeaders(), ex.status(), request);
+        HttpHeaders headers = new HttpHeaders();
+        if (ex.status() == HttpStatus.UNAUTHORIZED) {
+            headers.set(HttpHeaders.WWW_AUTHENTICATE, BEARER_CHALLENGE);
+        }
+        return handleExceptionInternal(ex, body, headers, ex.status(), request);
     }
 
     /**

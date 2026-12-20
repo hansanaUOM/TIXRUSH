@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T015).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T016).
 
 ## 1. Style: modular monolith
 
@@ -16,15 +16,15 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T015)
+### Current implementation state (T016)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014) | JWT authentication and role rules (T016–T017), outbox (T043) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016) | Role authorities and URL role rules (T017), outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
-| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService`, T015), `api` (`RegistrationController`, `POST /api/v1/auth/register`, T015) | Login/JWT (T016–T017), admin bootstrap and user management (T018–T019) |
-| Actuator `health` and `info` endpoints; the first business endpoint, registration (T015) | Further `/api/v1` endpoints |
+| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016) | `/users/me` and current-user helper (T017), admin bootstrap and user management (T018–T019) |
+| Actuator `health` and `info` endpoints; registration (T015) and login (T016) | Further `/api/v1` endpoints |
 
 `identity` is the only module with code; all other modules are still package skeletons.
 
@@ -138,11 +138,11 @@ business rules.
 
 | Correlation IDs | `shared.web.CorrelationIdFilter` (T011) | Every request gets an ID: a valid client `X-Correlation-Id` (`[A-Za-z0-9._-]{1,64}`, one header) or a new UUID. It is returned in the `X-Correlation-Id` response header and ProblemDetail `correlationId`, and put in MDC key `correlationId`, so log lines show `[correlationId=...]` (or a JSON field with `LOG_STRUCTURED_FORMAT`). MDC is request-thread scoped; async/scheduled work must propagate it deliberately. |
 
-| Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014) | Stateless filter chain, public-path rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`. See §6. |
+| Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014), `JwtConfiguration`, `JwtProperties` (T016) | Stateless filter chain, public-path rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`, JWT signing key/encoder/decoder and bearer-token authentication. See §6. |
 
 Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
 
-## 6. Security baseline (T014)
+## 6. Security baseline (T014) and bearer tokens (T016)
 
 One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) protects the whole backend.
 
@@ -151,8 +151,26 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   and servlet ERROR dispatches, so an error raised while handling an already-authorised request is rendered rather
   than turned into a 401. **Everything else requires authentication**, including `/actuator/info`, other HTTP methods
   on the catalogue paths, and unknown paths (unauthenticated callers get 401, not 404). Role rules come in T017.
-- **No authentication mechanism yet.** JWT bearer authentication arrives in T016/T017. Until then no real request can
-  authenticate, so every protected path answers 401.
+- **Bearer JWT authentication (T016)** via Spring Security's OAuth2 Resource Server. The `Authorization: Bearer`
+  header is verified by `JwtConfiguration`'s decoder:
+  - **HS256 only**, so `alg: none` and other algorithms are rejected.
+  - Signature checked with the `JWT_SECRET` key.
+  - `exp` and `sub` required.
+  - Expiry checked against the application's UTC `Clock`, with Spring's default 60 s skew.
+
+  A valid token authenticates the request as principal `sub`, the user id. Spring Security 7 adds only its factor
+  marker authority `FACTOR_BEARER`; the `role` claim is not mapped to `ROLE_*` authorities until T017, so there are no
+  role rules yet.
+
+  Missing, malformed, expired, tampered or wrongly signed tokens all get the **same** `401 UNAUTHENTICATED`
+  ProblemDetail. `ProblemDetailSecurityHandler` is installed on the resource server too; otherwise Spring's
+  `BearerTokenAuthenticationEntryPoint` would answer with an empty body, which a negative test confirmed.
+
+  Tokens are read from the header only (never query or form parameters), and are **ignored on `/api/v1/auth/**`**,
+  so a stale token can never block registration or login.
+
+  `JWT_SECRET` must be base64 of at least 32 random bytes, validated at startup with a safe message. Encoder,
+  decoder and key live in `shared.security` because the chain and `identity` both need them.
 - **Stateless:** `SessionCreationPolicy.STATELESS`, request cache disabled, no session cookie.
 - **CSRF disabled, deliberately.** CSRF abuses credentials the browser attaches automatically (session cookies,
   HTTP Basic). This API accepts only an explicit `Authorization: Bearer` header, which a cross-site page cannot make
@@ -166,8 +184,9 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   before the `DispatcherServlet`, so `@RestControllerAdvice` never sees them. `ProblemDetailSecurityHandler`
   (`AuthenticationEntryPoint` + `AccessDeniedHandler`) therefore passes a `BusinessException(UNAUTHENTICATED |
   ACCESS_DENIED)` to Spring MVC's `HandlerExceptionResolver`, which runs `GlobalExceptionHandler`. That way the format
-  is built in one place and is identical: same fields, `code`, and the `correlationId` of `CorrelationIdFilter`. 401s
-  also carry `WWW-Authenticate: Bearer`. Detail texts are fixed and generic. `AccessDeniedException` /
+  is built in one place and is identical: same fields, `code`, and the `correlationId` of `CorrelationIdFilter`.
+  Every 401 carries exactly one `WWW-Authenticate: Bearer`, added by `GlobalExceptionHandler` for any 401
+  `BusinessException` (security 401s and the login's `INVALID_CREDENTIALS` alike). Detail texts are fixed and generic. `AccessDeniedException` /
   `AuthenticationException` raised *during* MVC handling (e.g. future method security) are rethrown by
   `GlobalExceptionHandler` so the security chain answers them, instead of becoming a 500.
 - **Filter order.** `CorrelationIdFilter` (`HIGHEST_PRECEDENCE + 10`) runs before the security filter chain (Boot's
@@ -184,7 +203,7 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   `{noop}` (plain text) or `{MD5}` when matching. BCrypt rejects passwords over **72 bytes** (UTF-8), so registration
   must limit bytes, not just characters.
 
-## 7. Identity: customer registration (T015)
+## 7. Identity: registration (T015) and login (T016)
 
 `POST /api/v1/auth/register` (public under `/api/v1/auth/**`):
 
@@ -214,6 +233,37 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
 Logging: the new user's id at INFO. Emails, passwords and hashes are never logged.
 Known limitation: the 409 reveals whether an email is registered (account enumeration). It is accepted by the plan's
 API contract; rate limiting of auth endpoints is planned separately (P7).
+
+### 7.1 Login and token issuance (T016)
+
+`POST /api/v1/auth/login` `{email, password}` (public; bearer tokens ignored on this path):
+
+1. **`LoginController`** checks that both fields are present (`400 VALIDATION_FAILED` otherwise). There are
+   deliberately no format or length rules: a malformed value simply cannot match an account.
+2. **`LoginService`** (not `@Transactional`: one lookup, and the slow BCrypt check must not hold a DB connection):
+   - `EmailAddress.of(raw)` → `UserRepository.findByEmail`. Normalisation is identical to registration.
+   - `PasswordEncoder.matches`. Unknown email, malformed or over-long email, wrong password, and passwords over 72
+     UTF-8 bytes (which BCrypt can't process) all give the same `401 INVALID_CREDENTIALS` with the same body.
+   - For an unknown email, one BCrypt comparison against a dummy hash still runs, so response time doesn't reveal
+     whether the email exists.
+   - **Only after** a correct password is the status checked: `SUSPENDED` → `403 ACCOUNT_SUSPENDED`, no token. A
+     suspended account with a wrong password gets the normal 401, which doesn't reveal the suspension.
+3. **`AccessTokenIssuer`** signs an HS256 JWT with exactly the plan's claims:
+   - `sub`: the user id.
+   - `role`: the role **stored in the database**; the request has no role input.
+   - `iat` / `exp`: from the injected `Clock`, in whole seconds; `exp = iat + tixrush.jwt.access-token-ttl`
+     (default 60 min).
+
+   No email, name or status goes in the token, which is only base64-encoded, not encrypted.
+4. Response `200 {accessToken, tokenType: "Bearer", expiresAt}` with Spring Security's `Cache-Control: no-store`.
+   There's no refresh token or logout (D-06): log in again after expiry.
+
+**Logging:** only user ids, e.g. `Login succeeded, user id=…`. Emails, passwords, tokens and the secret are never
+logged; `toString()` of the request, response, token and properties classes hides them.
+
+**Known limitations:**
+- A suspended user's existing tokens stay valid until they expire (≤ 60 min; T019 documents this).
+- No rate limiting on login yet (P7).
 
 ## 8. HTTP request flow
 
@@ -245,8 +295,8 @@ sequenceDiagram
 1. The browser talks to the **Next.js** frontend. Next.js Server Components and thin Route Handlers call the backend
    over REST and attach the user's JWT (D-07, confirmed in T064). Next.js never talks to MySQL.
 2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC), then the Spring
-   Security chain (T014: CORS, stateless secure-by-default rules, 401/403 ProblemDetails; JWT authentication and role
-   rules follow in T016/T017, D-06). See §6.
+   Security chain (T014: CORS, stateless secure-by-default rules, 401/403 ProblemDetails; T016: JWT bearer authentication; role
+   rules follow in T017, D-06). See §6.
 3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation).
 4. The **application service** applies business rules and object-ownership checks, and runs a **short transaction**.
    Stock and state changes are conditional updates whose affected-row count is checked (D-13). Slow external calls,
