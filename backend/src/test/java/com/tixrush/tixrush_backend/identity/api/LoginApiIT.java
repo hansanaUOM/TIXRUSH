@@ -110,12 +110,13 @@ class LoginApiIT {
         mockMvc.perform(get("/actuator/info")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/actuator/info").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isOk());
-        // An unknown protected path: 401 without a token, the normal 404 once authenticated.
-        mockMvc.perform(get("/api/v1/users/me").header(CorrelationIdFilter.HEADER, "no-token"))
+        // An unknown protected path: 401 without a token, the normal 404 once authenticated. (/api/v1/users/me was
+        // used here before it existed; it is covered by CurrentUserApiIT since T017.)
+        mockMvc.perform(get("/api/v1/does-not-exist").header(CorrelationIdFilter.HEADER, "no-token"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
                 .andExpect(jsonPath("$.correlationId").value("no-token"));
-        mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+        mockMvc.perform(get("/api/v1/does-not-exist").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isNotFound());
         // One changed character in the signature → 401.
         String tampered = token.substring(0, token.length() - 2) + (token.endsWith("A") ? "BB" : "AA");

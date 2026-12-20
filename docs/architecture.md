@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T016).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T017).
 
 ## 1. Style: modular monolith
 
@@ -16,15 +16,15 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T016)
+### Current implementation state (T017)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016) | Role authorities and URL role rules (T017), outbox (T043) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
-| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016) | `/users/me` and current-user helper (T017), admin bootstrap and user management (T018–T019) |
-| Actuator `health` and `info` endpoints; registration (T015) and login (T016) | Further `/api/v1` endpoints |
+| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017) | Admin bootstrap and user management (T018–T019) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016) and `/users/me` (T017) | Organiser and admin endpoints (T018+), further `/api/v1` endpoints |
 
 `identity` is the only module with code; all other modules are still package skeletons.
 
@@ -138,11 +138,11 @@ business rules.
 
 | Correlation IDs | `shared.web.CorrelationIdFilter` (T011) | Every request gets an ID: a valid client `X-Correlation-Id` (`[A-Za-z0-9._-]{1,64}`, one header) or a new UUID. It is returned in the `X-Correlation-Id` response header and ProblemDetail `correlationId`, and put in MDC key `correlationId`, so log lines show `[correlationId=...]` (or a JSON field with `LOG_STRUCTURED_FORMAT`). MDC is request-thread scoped; async/scheduled work must propagate it deliberately. |
 
-| Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014), `JwtConfiguration`, `JwtProperties` (T016) | Stateless filter chain, public-path rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`, JWT signing key/encoder/decoder and bearer-token authentication. See §6. |
+| Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014), `JwtConfiguration`, `JwtProperties` (T016), `JwtRoleAuthoritiesConverter`, `CurrentUser` (T017) | Stateless filter chain, public-path and role rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`, JWT signing key/encoder/decoder, bearer-token authentication, role authorities and the current user id. See §6. |
 
 Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
 
-## 6. Security baseline (T014) and bearer tokens (T016)
+## 6. Security baseline (T014), bearer tokens (T016) and roles (T017)
 
 One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) protects the whole backend.
 
@@ -150,7 +150,16 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   T015/T016); `GET` only on `/api/v1/events`, `/api/v1/events/**`, `/api/v1/flash-sales`, `/api/v1/flash-sales/**`;
   and servlet ERROR dispatches, so an error raised while handling an already-authorised request is rendered rather
   than turned into a 401. **Everything else requires authentication**, including `/actuator/info`, other HTTP methods
-  on the catalogue paths, and unknown paths (unauthenticated callers get 401, not 404). Role rules come in T017.
+  on the catalogue paths, and unknown paths (unauthenticated callers get 401, not 404).
+- **Role rules (T017, plan §5.1),** every HTTP method, evaluated in this order before the public rules:
+  - `/api/v1/admin/**` (including `/api/v1/admin` itself) → `ROLE_ADMIN` only;
+  - `/api/v1/organiser/**` → `ROLE_ORGANISER` only. An admin is **not** an organiser: no project requirement gives
+    admins organiser access, so there is no role hierarchy;
+  - `/api/v1/users/me` → any authenticated user.
+
+  The rules cover the whole namespaces, so an unmapped path inside them gives a wrong role `403` (not `404`), and
+  a future endpoint there is protected without further configuration. Similar names (`/api/v1/administrators`)
+  are outside the namespaces. No token → `401`; valid token but wrong role → `403 ACCESS_DENIED`.
 - **Bearer JWT authentication (T016)** via Spring Security's OAuth2 Resource Server. The `Authorization: Bearer`
   header is verified by `JwtConfiguration`'s decoder:
   - **HS256 only**, so `alg: none` and other algorithms are rejected.
@@ -158,9 +167,18 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   - `exp` and `sub` required.
   - Expiry checked against the application's UTC `Clock`, with Spring's default 60 s skew.
 
-  A valid token authenticates the request as principal `sub`, the user id. Spring Security 7 adds only its factor
-  marker authority `FACTOR_BEARER`; the `role` claim is not mapped to `ROLE_*` authorities until T017, so there are no
-  role rules yet.
+  A valid token authenticates the request as principal `sub`, the user id. Its authorities (T017) are Spring
+  Security 7's factor marker `FACTOR_BEARER` (added by Spring's `JwtAuthenticationConverter`) plus **one** role
+  authority from `JwtRoleAuthoritiesConverter`: `CUSTOMER`/`ORGANISER`/`ADMIN` → `ROLE_CUSTOMER`/`ROLE_ORGANISER`/
+  `ROLE_ADMIN`. This is an allow-list of exact names, not a prefixing rule: a missing, non-string, lower-case,
+  pre-prefixed or unknown `role` value gives no role authority (such a token reaches only authentication-only
+  endpoints). `scope`/`scp` claims are ignored. The names repeat `identity.domain.Role` because `shared` must not
+  depend on `identity`; a unit test keeps the two lists equal. The role is trusted only because the signature was
+  verified; it is the database role at login time, so a role change takes effect at the next login.
+
+  **Current user:** `shared.security.CurrentUser.id()` is the one place that reads the caller's id (the `sub` of an
+  authenticated `JwtAuthenticationToken`). Without one, or with a `sub` that is not a positive number, it throws
+  `AuthenticationCredentialsNotFoundException`, which the security chain answers with the usual 401.
 
   Missing, malformed, expired, tampered or wrongly signed tokens all get the **same** `401 UNAUTHENTICATED`
   ProblemDetail. `ProblemDetailSecurityHandler` is installed on the resource server too; otherwise Spring's
@@ -228,7 +246,7 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
    case becomes `ConflictException(EMAIL_ALREADY_REGISTERED)` → `409`. A duplicate on another key is also MySQL 1062,
    so the error code alone is not used. Any other integrity failure is rethrown → generic `500 INTERNAL_ERROR`.
 4. Response `201` `UserResponse {id, email, displayName, role, status, createdAt}`: no password, no hash, no
-   `Location` header (no user resource endpoint exists yet; `/users/me` comes in T017).
+   `Location` header (there is no `/users/{id}` resource; the caller's own account is `/users/me`, T017).
 
 Logging: the new user's id at INFO. Emails, passwords and hashes are never logged.
 Known limitation: the 409 reveals whether an email is registered (account enumeration). It is accepted by the plan's
@@ -265,6 +283,21 @@ logged; `toString()` of the request, response, token and properties classes hide
 - A suspended user's existing tokens stay valid until they expire (≤ 60 min; T019 documents this).
 - No rate limiting on login yet (P7).
 
+### 7.2 Current user profile (T017)
+
+`GET /api/v1/users/me` (any authenticated role):
+
+1. **`CurrentUserController`** has no id parameter: the user is `CurrentUser.id()`, the verified token's `sub`. Query
+   parameters or headers such as `id`, `userId` or `X-User-Id` are ignored, and there is no `/users/{id}` endpoint.
+2. **`UserProfileService.getProfile(id)`** (read-only transaction) → `UserRepository.findById` → the same safe
+   `RegisteredUser`/`UserResponse` as registration: `{id, email, displayName, role, status, createdAt}`. No password
+   hash, `updatedAt` or token. `Cache-Control: no-store` from Spring Security.
+3. An account deleted while its token is still valid → `404 NOT_FOUND` ("The user account was not found."), not a 500.
+
+`role` and `status` come from the **database**, so they can differ from the token's `role` claim after a role change
+until the next login. A suspended user's still-valid token can read its own profile (status `SUSPENDED`); see the
+T016 limitation above. No profile update in v1 (FR-04 is a Should).
+
 ## 8. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
@@ -281,7 +314,7 @@ sequenceDiagram
 
     B->>N: page request / form action
     N->>F: REST /api/v1/... + JWT bearer (T064)
-    F->>F: correlation ID + MDC, JWT authentication + role check (T014-T017)
+    F->>F: correlation ID + MDC, JWT authentication + role check (T014–T017)
     F->>C: dispatched request
     C->>C: bind + validate DTO
     C->>S: call use case with validated input
@@ -295,8 +328,8 @@ sequenceDiagram
 1. The browser talks to the **Next.js** frontend. Next.js Server Components and thin Route Handlers call the backend
    over REST and attach the user's JWT (D-07, confirmed in T064). Next.js never talks to MySQL.
 2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC), then the Spring
-   Security chain (T014: CORS, stateless secure-by-default rules, 401/403 ProblemDetails; T016: JWT bearer authentication; role
-   rules follow in T017, D-06). See §6.
+   Security chain (T014: CORS, stateless secure-by-default rules, 401/403 ProblemDetails; T016: JWT bearer authentication; T017:
+   role authorities and URL role rules, D-06). See §6.
 3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation).
 4. The **application service** applies business rules and object-ownership checks, and runs a **short transaction**.
    Stock and state changes are conditional updates whose affected-row count is checked (D-13). Slow external calls,

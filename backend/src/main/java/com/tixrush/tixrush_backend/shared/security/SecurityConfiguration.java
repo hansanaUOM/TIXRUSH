@@ -18,6 +18,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
@@ -39,8 +40,11 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  *       token authenticates the request as principal {@code sub} (the user id). Missing, malformed, expired or wrongly
  *       signed tokens get the same 401 ProblemDetail as any unauthenticated request. Tokens are read only from the
  *       header (never from query parameters or form bodies) and are <b>ignored on {@code /api/v1/auth/**}</b>, so a
- *       stale token cannot block registration or login. Mapping the {@code role} claim to authorities, and role rules,
- *       come in T017.</li>
+ *       stale token cannot block registration or login.</li>
+ *   <li><b>Roles</b> (T017): the token's {@code role} claim becomes one {@code ROLE_*} authority through
+ *       {@link JwtRoleAuthoritiesConverter} (allow-list; unknown or missing → none), next to Spring Security 7's
+ *       {@code FACTOR_BEARER}. The principal name is the {@code sub} claim; {@link CurrentUser} reads it as the user
+ *       id.</li>
  *   <li><b>CSRF disabled</b> on purpose: CSRF attacks abuse credentials that the browser attaches automatically
  *       (session cookies, HTTP Basic). This API authenticates only with an explicit {@code Authorization: Bearer}
  *       header, which a cross-site page cannot make the browser send, and it creates no session cookie. If the API
@@ -52,8 +56,11 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  *   <li><b>Public:</b> {@code GET /actuator/health}; everything under {@code /api/v1/auth/**} (registration and login,
  *       T015/T016); {@code GET} (only) on the public catalogue paths {@code /api/v1/events[/**]} and
  *       {@code /api/v1/flash-sales[/**]}; and error dispatches, so an error raised while handling an already
- *       authorised request is rendered rather than turned into a 401. <b>Everything else requires
- *       authentication.</b> Role rules are added in T017.</li>
+ *       authorised request is rendered rather than turned into a 401.</li>
+ *   <li><b>Role rules</b> (T017, plan §5.1): {@code /api/v1/admin} and everything below it → {@code ROLE_ADMIN} only;
+ *       {@code /api/v1/organiser[/**]} → {@code ROLE_ORGANISER} only (an admin is <em>not</em> an organiser); every
+ *       method. They come before the public rules, so no future public rule can open these namespaces by accident.
+ *       {@code /api/v1/users/me} → any authenticated user. <b>Everything else requires authentication.</b></li>
  *   <li><b>401/403</b> are written as ProblemDetails by {@link ProblemDetailSecurityHandler}, installed both as the
  *       general entry point/access-denied handler and as the resource server's own (which otherwise defaults to
  *       Spring's {@code BearerTokenAuthenticationEntryPoint} with an empty body).</li>
@@ -73,6 +80,15 @@ public class SecurityConfiguration {
 
     static final String[] PUBLIC_CATALOGUE_GET_PATHS = {
             "/api/v1/events", "/api/v1/events/**", "/api/v1/flash-sales", "/api/v1/flash-sales/**"};
+
+    /** Admin-only namespace (plan §5.1); {@code /**} also matches {@code /api/v1/admin} itself. */
+    static final String ADMIN_PATHS = "/api/v1/admin/**";
+
+    /** Organiser-only namespace (plan §5.1). */
+    static final String ORGANISER_PATHS = "/api/v1/organiser/**";
+
+    /** The caller's own profile: any authenticated role. */
+    static final String CURRENT_USER_PATH = "/api/v1/users/me";
 
     /** Methods the API uses. Preflight {@code OPTIONS} is handled by the CORS filter itself. */
     static final List<String> CORS_ALLOWED_METHODS = List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE");
@@ -106,14 +122,24 @@ public class SecurityConfiguration {
                         .bearerTokenResolver(bearerTokenResolver())
                         .authenticationEntryPoint(problemHandler)
                         .accessDeniedHandler(problemHandler)
-                        .jwt(jwt -> jwt.decoder(jwtDecoder)))
+                        .jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers(ADMIN_PATHS).hasRole("ADMIN")
+                        .requestMatchers(ORGANISER_PATHS).hasRole("ORGANISER")
+                        .requestMatchers(CURRENT_USER_PATH).authenticated()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers(HttpMethod.GET, PUBLIC_CATALOGUE_GET_PATHS).permitAll()
                         .anyRequest().authenticated());
         return http.build();
+    }
+
+    /** Spring's converter (adds {@code FACTOR_BEARER}, principal name = {@code sub}) with TixRush's role mapping. */
+    static JwtAuthenticationConverter jwtAuthenticationConverter() {
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(new JwtRoleAuthoritiesConverter());
+        return converter;
     }
 
     /** Reads {@code Authorization: Bearer} only (Spring's default), and not at all on {@link #TOKENLESS_PATHS}. */

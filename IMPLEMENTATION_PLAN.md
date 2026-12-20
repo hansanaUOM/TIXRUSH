@@ -326,7 +326,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T014 | Spring Security baseline | Must | COMPLETED |
 | T015 | Customer registration endpoint | Must | COMPLETED |
 | T016 | Login and JWT issuance | Must | COMPLETED |
-| T017 | JWT authentication, roles and `/users/me` | Must | NOT STARTED |
+| T017 | JWT authentication, roles and `/users/me` | Must | COMPLETED |
 | T018 | Admin bootstrap and organiser provisioning | Must | NOT STARTED |
 | T019 | Admin user management API | Must | NOT STARTED |
 | T020 | OpenAPI / Swagger UI | Should | NOT STARTED |
@@ -1141,7 +1141,7 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T017 — JWT authentication, roles and `/users/me`
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T016
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T016
 - **Objective:** Validate tokens and enforce roles (FR-02/FR-03).
 - **Scope:** ~~Resource-server JWT decoding~~ (moved to T016, done); map `role` claim to `ROLE_*` authorities (keep
   Spring Security 7's `FACTOR_BEARER`); `GET /api/v1/users/me`; URL rules:
@@ -1153,6 +1153,40 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** `Invoke-RestMethod http://localhost:8080/api/v1/users/me -Headers @{Authorization = "Bearer $($r.accessToken)"}`
   → Alice's profile. Change one character of the token → 401.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-20):**
+  - `shared.security.JwtRoleAuthoritiesConverter`: `role` claim → exactly one of `ROLE_CUSTOMER`/`ROLE_ORGANISER`/
+    `ROLE_ADMIN` by **allow-list** (missing, blank, non-string, lower-case, `ROLE_`-prefixed or unknown → no role
+    authority; `scope`/`scp` ignored). Plugged into Spring's `JwtAuthenticationConverter`, which keeps `FACTOR_BEARER`
+    and principal name = `sub`. The names repeat `identity.domain.Role` (shared must not depend on identity, D-03); a
+    unit test asserts the lists are equal. `AccessTokenIssuer.ROLE_CLAIM` now refers to the converter's constant.
+  - `SecurityConfiguration` rules, in order: ERROR dispatch permit → `/api/v1/admin/**` `hasRole(ADMIN)` →
+    `/api/v1/organiser/**` `hasRole(ORGANISER)` → `/api/v1/users/me` authenticated → existing public rules →
+    `anyRequest().authenticated()`. All methods. **No role hierarchy: ADMIN gets 403 on organiser paths** (plan §5.1
+    lists `/admin/**` for admins only; no requirement gives admins organiser access). Role rules precede the public
+    rules, so no later public rule can open these namespaces. Token validation unchanged.
+  - `shared.security.CurrentUser.id()` (static helper, no bean): the `sub` of an authenticated `JwtAuthenticationToken`
+    as a positive `long`; otherwise `AuthenticationCredentialsNotFoundException` → 401 via the existing rethrow in
+    `GlobalExceptionHandler`.
+  - `identity.application.UserProfileService.getProfile(id)` (read-only tx; `findById` → `RegisteredUser`, missing →
+    `NotFoundException` "The user account was not found." → `404 NOT_FOUND`). `RegisteredUser` reused (Javadoc
+    widened; no rename). `identity.api.CurrentUserController` `GET /api/v1/users/me` → existing `UserResponse` (6
+    fields, no hash). No profile update. No migration, no new dependency, no new env var.
+  - Tests changed because the behaviour changed: `BearerTokenAuthenticationWebTest` "no role authorities yet" →
+    `tokenGrantsTheBearerFactorAndItsRoleOnly` (`FACTOR_BEARER` + `ROLE_CUSTOMER`); `LoginApiIT` used `/users/me` as
+    an "unknown protected path" (expected 404 with token) → now uses `/api/v1/does-not-exist`.
+  - New tests: unit — `JwtRoleAuthoritiesConverterTest` (19), `CurrentUserTest` (12), `RoleAuthorizationWebTest` (22:
+    real HS256 tokens, test-only probe controller under `/admin`/`/organiser`; role matrix; unsupported/missing/
+    non-string roles; all methods; namespace roots and unmapped paths; look-alike paths; request-supplied roles ignored;
+    401 vs 403 ProblemDetails with correlation IDs; no session), `CurrentUserControllerTest` (8), `UserProfileServiceTest`
+    (2). Integration — `CurrentUserApiIT` (9, `tixrush_test_db`: each role's own profile with id = token `sub` and DB
+    `created_at`; client ids ignored; deleted account → 404; 401 without/with tampered token; role matrix with real
+    issued tokens on unmapped namespace paths (403 vs 404); 403 ProblemDetail; old token keeps its login-time role).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **344 unit tests** (was 281);
+    `.\mvnw.cmd clean verify` → exit 0, **344 unit + 52 integration tests** (was 43), all ITs on `tixrush_test_db`;
+    log has no generated password and no token.
+  - Manual verification by the user: instructions in the T017 report; not performed by Claude.
+  - Known limitations: a role change or suspension takes effect for existing tokens only at expiry (≤ 60 min; T019);
+    no organiser/admin endpoints exist yet, so the role rules are proven with test-only endpoints and unmapped paths.
 
 #### T018 — Admin bootstrap and organiser provisioning
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T017
@@ -2083,3 +2117,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T015 COMPLETED: `POST /api/v1/auth/register` (customer only; password ≥ 8 characters and ≤ 72 UTF-8 bytes; duplicate email → 409 via `uk_users_email` name matching, also under concurrency). D-03 clarified in `docs/architecture.md` §3 (api may read own domain value types/constants). No decisions changed; no other tasks changed. |
 | 2026-12-20 | T016 COMPLETED: `POST /api/v1/auth/login` (HS256 JWT: sub, role, iat, exp; 60 min), `JWT_SECRET` validated at startup, bearer-token validation with ProblemDetail 401s. **Scope moved:** resource-server JWT decoding from T017 to T016 (requested in the T016 prompt); T017 scope updated accordingly. §5.2 `JWT_SECRET` row detailed. No decisions changed. |
 | 2026-12-20 | T016 follow-up (user's manual run): startup failed with `JWT_SECRET is not valid base64` although `backend/.env` was valid; cause: a stray user-level Windows `JWT_SECRET` environment variable (not base64) overriding `.env`. Documented in README troubleshooting. Also corrected the documented key-generation command (README, `.env.example`, T016 manual step, `JwtConfiguration` hint): `Get-Random` is not cryptographically secure → `RandomNumberGenerator`. No code behaviour changed. |
+| 2026-12-20 | T017 COMPLETED: `role` claim → `ROLE_*` (allow-list, `FACTOR_BEARER` kept), URL rules `/api/v1/admin/**` → ADMIN, `/api/v1/organiser/**` → ORGANISER (no role hierarchy: admins get 403 on organiser paths, per §5.1), `GET /api/v1/users/me`, `CurrentUser` helper. No migration, dependency or env var. No decisions changed. |

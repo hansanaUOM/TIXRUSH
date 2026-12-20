@@ -160,13 +160,14 @@ class BearerTokenAuthenticationWebTest {
     }
 
     @Test
-    void noRoleAuthoritiesAreGrantedYet() throws Exception {
-        // Role -> authority mapping is T017; until then a token grants authentication only. Spring Security 7 adds its
-        // authentication-factor marker FACTOR_BEARER (multi-factor support), which is not a role or scope.
+    void tokenGrantsTheBearerFactorAndItsRoleOnly() throws Exception {
+        // T016 granted FACTOR_BEARER only; T017 adds the role claim's ROLE_* authority (token role: CUSTOMER).
+        // FACTOR_BEARER is Spring Security 7's authentication-factor marker (multi-factor support), not a role or scope.
         mockMvc.perform(get("/api/v1/test-only/authorities").header(HttpHeaders.AUTHORIZATION, "Bearer " + validToken("42")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0]").value("FACTOR_BEARER"));
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[?(@ == 'FACTOR_BEARER')]").exists())
+                .andExpect(jsonPath("$[?(@ == 'ROLE_CUSTOMER')]").exists());
     }
 
     @RestController

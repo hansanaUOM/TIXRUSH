@@ -7,6 +7,7 @@ import java.time.temporal.ChronoUnit;
 
 import com.tixrush.tixrush_backend.identity.domain.User;
 import com.tixrush.tixrush_backend.shared.security.JwtProperties;
+import com.tixrush.tixrush_backend.shared.security.JwtRoleAuthoritiesConverter;
 
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
@@ -21,7 +22,7 @@ import org.springframework.stereotype.Component;
  * <ul>
  *   <li>{@code sub}: the user's database id (string), the identity later requests are authenticated as;</li>
  *   <li>{@code role}: the user's role <em>as stored in the database</em> ({@code CUSTOMER}, {@code ORGANISER},
- *       {@code ADMIN}); turned into authorities in T017;</li>
+ *       {@code ADMIN}); turned into a {@code ROLE_*} authority by {@code JwtRoleAuthoritiesConverter} (T017);</li>
  *   <li>{@code iat}, {@code exp}: issue time from the injected UTC {@link Clock} and issue time + TTL
  *       ({@code tixrush.jwt.access-token-ttl}, default 60 minutes), in whole seconds as JWT requires.</li>
  * </ul>
@@ -31,7 +32,7 @@ import org.springframework.stereotype.Component;
 public class AccessTokenIssuer {
 
     /** Claim carrying the database role. */
-    public static final String ROLE_CLAIM = "role";
+    public static final String ROLE_CLAIM = JwtRoleAuthoritiesConverter.ROLE_CLAIM;
 
     private final JwtEncoder jwtEncoder;
     private final Clock clock;

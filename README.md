@@ -384,8 +384,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (281 tests at T016), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (281 unit + 43 integration tests at T016) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (344 tests at T017), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (344 unit + 52 integration tests at T017) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -430,7 +430,13 @@ Implemented endpoints:
 |---|---|---|
 | `POST /api/v1/auth/register` | Public | `201` `{id, email, displayName, role: "CUSTOMER", status: "ACTIVE", createdAt}`. `400 VALIDATION_FAILED` for invalid input (email format and at most 254 characters; password at least 8 characters and at most 72 **UTF-8 bytes**; display name at most 100 characters). `409 EMAIL_ALREADY_REGISTERED` if the email, ignoring case and surrounding spaces, is taken. The role is always `CUSTOMER`. |
 | `POST /api/v1/auth/login` | Public | `200` `{accessToken, tokenType: "Bearer", expiresAt}`. Send the token as `Authorization: Bearer <accessToken>`; it is valid for 60 minutes and there is no refresh token. `401 INVALID_CREDENTIALS` (the same response for an unknown email and a wrong password), `403 ACCOUNT_SUSPENDED` (correct password, suspended account), `400 VALIDATION_FAILED` (missing fields). |
-| Any other `/api/**` or `/actuator/info` | Bearer token | Requests without a valid token (missing, malformed, expired, wrongly signed) get `401 UNAUTHENTICATED` as a ProblemDetail. Role-based rules come in T017. |
+| `GET /api/v1/users/me` | Bearer token, any role | `200` `{id, email, displayName, role, status, createdAt}` of the **caller** (the token's user; no id can be passed). `404 NOT_FOUND` if the account no longer exists. |
+| `/api/v1/admin/**` | Bearer token, role `ADMIN` | No endpoints yet (T018+). Any other role gets `403 ACCESS_DENIED`. |
+| `/api/v1/organiser/**` | Bearer token, role `ORGANISER` | No endpoints yet (T021+). Any other role, **including `ADMIN`**, gets `403 ACCESS_DENIED`. |
+| Any other `/api/**` or `/actuator/info` | Bearer token | Requests without a valid token (missing, malformed, expired, wrongly signed) get `401 UNAUTHENTICATED` as a ProblemDetail. |
+
+The role comes only from the signed token, which carries the role stored in the database at login time. After a
+role change, the user must log in again to use the new role.
 
 ## Roadmap and implementation status
 
@@ -438,7 +444,7 @@ Implemented endpoints:
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role rules and `/users/me` next (T017) |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; admin bootstrap and organiser provisioning next (T018) |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
@@ -459,7 +465,9 @@ Security principles that apply from the first feature onwards:
 - Passwords are hashed with Spring Security password encoders (BCrypt/Argon2).
 - **In place since T014:** the API is secure by default. Only `GET /actuator/health`, `/api/v1/auth/**` and `GET`
   on the public catalogue paths are public; everything else needs a valid bearer token from
-  `POST /api/v1/auth/login` (T016) and otherwise returns `401` (`code: UNAUTHENTICATED`). Role rules follow in T017.
+  `POST /api/v1/auth/login` (T016) and otherwise returns `401` (`code: UNAUTHENTICATED`). Since T017,
+  `/api/v1/admin/**` requires role `ADMIN` and `/api/v1/organiser/**` role `ORGANISER`; other roles get `403`
+  (`code: ACCESS_DENIED`).
   The backend is stateless (no session cookie), has no form login, HTTP Basic or
   generated default password, and only the origins in `CORS_ALLOWED_ORIGINS` may call it cross-origin. Details:
   [`docs/architecture.md`](docs/architecture.md) §6.

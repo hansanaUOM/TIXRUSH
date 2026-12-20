@@ -7,8 +7,9 @@ import com.tixrush.tixrush_backend.identity.domain.User;
 import com.tixrush.tixrush_backend.identity.domain.UserStatus;
 
 /**
- * Result of a registration: the safe, public facts about the new account. Never contains the password hash; the
- * {@link User} entity itself does not leave the application layer (decision D-04).
+ * The safe, public facts about an account: the result of a registration (T015) and of a profile lookup
+ * ({@link UserProfileService}, T017). Never contains the password hash; the {@link User} entity itself does not leave
+ * the application layer (decision D-04).
  */
 public record RegisteredUser(long id, String email, String displayName, Role role, UserStatus status,
         Instant createdAt) {
