@@ -254,10 +254,11 @@ notepad .env
 
 In `notepad`, fill in **`DB_PASSWORD`** and **`TEST_DB_PASSWORD`**. Both are the `tixrush_app` password you chose
 when running the database setup script. Also fill in **`JWT_SECRET`** (since T016 the backend does not start without
-it): generate your own random key in PowerShell and paste the output after `JWT_SECRET=`:
+it): generate your own random key in PowerShell (cryptographically secure generator; do not use
+`Get-Random`, which is not) and paste the output after `JWT_SECRET=`:
 
 ```powershell
-[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
 ```
 
 `JWT_SECRET` signs login tokens. Anyone who knows it can forge tokens, so keep it private, never commit or share it,
@@ -357,7 +358,7 @@ only `GET /actuator/health` is public and `/actuator/info` answers `401`. Stop t
 | Message | Cause and fix |
 |---|---|
 | `Database password is not configured: set DB_PASSWORD in backend/.env ...` | `backend/.env` is missing, `DB_PASSWORD` is empty, or you started the backend from the wrong folder. `cd backend` first, then check the file. |
-| `JWT signing key is not configured` / `JWT_SECRET is not valid base64` / `JWT_SECRET is too short` | Add or fix `JWT_SECRET` in `backend/.env` (see [Setting up `backend/.env`](#setting-up-backendenv)). |
+| `JWT signing key is not configured` / `JWT_SECRET is not valid base64` / `JWT_SECRET is too short` | Add or fix `JWT_SECRET` in `backend/.env` (see [Setting up `backend/.env`](#setting-up-backendenv)). **If the file looks right but the error stays**, a `JWT_SECRET` environment variable is overriding it (environment variables win over `.env`). Check with `[Environment]::GetEnvironmentVariable('JWT_SECRET','User')` and `$env:JWT_SECRET`; remove a stray one with `[Environment]::SetEnvironmentVariable('JWT_SECRET', $null, 'User')`, then open a **new** terminal. |
 | `Access denied for user 'tixrush_app'@'localhost' (using password: YES)` | The password in `backend/.env` doesn't match the MySQL account. Test it with `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p`. See `database/README.md` if the account was created earlier with a different password. |
 | `Communications link failure` / `Connection refused` | MySQL isn't running. Check `Get-Service MySQL84` and see `database/README.md` → Troubleshooting. |
 | `Unknown database 'tixrush_db'` | The database setup script hasn't been run. |

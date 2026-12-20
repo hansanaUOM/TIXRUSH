@@ -1135,7 +1135,7 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Acceptance criteria:** Token verifies with the configured key; tokens/passwords never logged.
 - **Automated verification:** Unit tests (token service) + API IT.
 - **Manual verification:** Add `JWT_SECRET` to `backend\.env` (generate:
-  `[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))`). Login:
+  `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)`). Login:
   `$r = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/auth/login -ContentType 'application/json' -Body '{"email":"alice@example.com","password":"Passw0rd!x"}'; $r.accessToken`
   → a three-part token. Wrong password → 401.
 - **Done when:** Criteria met.
@@ -2082,3 +2082,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T014 COMPLETED: Spring Security baseline in `shared.security` (stateless chain, public paths, CORS from `CORS_ALLOWED_ORIGINS`, 401/403 ProblemDetails via the existing `GlobalExceptionHandler`, bcrypt-only `DelegatingPasswordEncoder`); Boot's `UserDetailsServiceAutoConfiguration` excluded; §5.2 `CORS_ALLOWED_ORIGINS` row detailed. Note added to T015 (BCrypt 72-byte limit). No decisions changed. |
 | 2026-12-20 | T015 COMPLETED: `POST /api/v1/auth/register` (customer only; password ≥ 8 characters and ≤ 72 UTF-8 bytes; duplicate email → 409 via `uk_users_email` name matching, also under concurrency). D-03 clarified in `docs/architecture.md` §3 (api may read own domain value types/constants). No decisions changed; no other tasks changed. |
 | 2026-12-20 | T016 COMPLETED: `POST /api/v1/auth/login` (HS256 JWT: sub, role, iat, exp; 60 min), `JWT_SECRET` validated at startup, bearer-token validation with ProblemDetail 401s. **Scope moved:** resource-server JWT decoding from T017 to T016 (requested in the T016 prompt); T017 scope updated accordingly. §5.2 `JWT_SECRET` row detailed. No decisions changed. |
+| 2026-12-20 | T016 follow-up (user's manual run): startup failed with `JWT_SECRET is not valid base64` although `backend/.env` was valid; cause: a stray user-level Windows `JWT_SECRET` environment variable (not base64) overriding `.env`. Documented in README troubleshooting. Also corrected the documented key-generation command (README, `.env.example`, T016 manual step, `JwtConfiguration` hint): `Get-Random` is not cryptographically secure → `RandomNumberGenerator`. No code behaviour changed. |

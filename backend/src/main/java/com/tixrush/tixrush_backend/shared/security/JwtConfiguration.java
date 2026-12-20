@@ -51,7 +51,7 @@ public class JwtConfiguration {
     static final MacAlgorithm ALGORITHM = MacAlgorithm.HS256;
 
     static final String GENERATE_HINT = "Generate one in PowerShell with: "
-            + "[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))";
+            + "$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)";
 
     @Bean
     SecretKey jwtSigningKey(JwtProperties properties) {
