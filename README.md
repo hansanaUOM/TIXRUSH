@@ -443,13 +443,18 @@ Implemented endpoints:
 | `POST /api/v1/auth/login` | Public | `200` `{accessToken, tokenType: "Bearer", expiresAt}`. Send the token as `Authorization: Bearer <accessToken>`; it is valid for 60 minutes and there is no refresh token. `401 INVALID_CREDENTIALS` (the same response for an unknown email and a wrong password), `403 ACCOUNT_SUSPENDED` (correct password, suspended account), `400 VALIDATION_FAILED` (missing fields). |
 | `GET /api/v1/users/me` | Bearer token, any role | `200` `{id, email, displayName, role, status, createdAt}` of the **caller** (the token's user; no id can be passed). `404 NOT_FOUND` if the account no longer exists. |
 | `PATCH /api/v1/admin/users/{id}/role` | Bearer token, role `ADMIN` | Body `{"role": "ORGANISER"}` or `{"role": "CUSTOMER"}` (organiser provisioning: organisers are promoted customers; there is no organiser sign-up). `200` with the user's profile (same fields as `/users/me`). `400 VALIDATION_FAILED` for any other value, **including `ADMIN`**; `403 ACCESS_DENIED` for your own account (an admin cannot demote themselves) or another admin's account; `404 NOT_FOUND` for an unknown id. |
-| Other `/api/v1/admin/**` | Bearer token, role `ADMIN` | No further endpoints yet (T019+). Any other role gets `403 ACCESS_DENIED`. |
+| `GET /api/v1/admin/users` | Bearer token, role `ADMIN` | Paginated user list: `{content: [user profiles], page, size, totalElements, totalPages}`, ordered by id. Query parameters: `page` (0-based, default 0), `size` (1–100, default 20), `query` (text contained in the email or display name; case-insensitive; display names also ignore accents), `role` (`CUSTOMER`, `ORGANISER` or `ADMIN`). Invalid values → `400 VALIDATION_FAILED`. |
+| `POST /api/v1/admin/users/{id}/suspend` | Bearer token, role `ADMIN` | No body. `200` with the user's profile (`status: SUSPENDED`; role and other data unchanged). Repeating it is harmless (`200`, nothing changes). `403 ACCESS_DENIED` for your own account or another admin; `404 NOT_FOUND` for an unknown id. A suspended user's login gets `403 ACCOUNT_SUSPENDED`. |
+| `POST /api/v1/admin/users/{id}/reactivate` | Bearer token, role `ADMIN` | No body. `200` with `status: ACTIVE`; the user can log in again. Repeating it is harmless. `403 ACCESS_DENIED` for your own account; `404 NOT_FOUND` for an unknown id. |
+| Other `/api/v1/admin/**` | Bearer token, role `ADMIN` | No further endpoints yet. Any other role gets `403 ACCESS_DENIED`. |
 | `/api/v1/organiser/**` | Bearer token, role `ORGANISER` | No endpoints yet (T021+). Any other role, **including `ADMIN`**, gets `403 ACCESS_DENIED`. |
 | Any other `/api/**` or `/actuator/info` | Bearer token | Requests without a valid token (missing, malformed, expired, wrongly signed) get `401 UNAUTHENTICATED` as a ProblemDetail. |
 
 The role comes only from the signed token, which carries the role stored in the database at login time. After a
 role change (for example a promotion to `ORGANISER`), the user must log in again to use the new role; tokens issued
-before the change keep the old role until they expire (at most 60 minutes).
+before the change keep the old role until they expire (at most 60 minutes). Likewise, suspending a user blocks new
+logins but does not invalidate tokens they already have: those stay valid until they expire. There is no token
+revocation in v1.
 
 ## Roadmap and implementation status
 
@@ -457,7 +462,7 @@ before the change keep the old role until they expire (at most 60 minutes).
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user management next (T019) |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI next (T020) |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |

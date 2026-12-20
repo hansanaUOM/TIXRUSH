@@ -189,6 +189,9 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   `POST /auth/register`, `POST /auth/login`. Customer: `/reservations/**`, `/orders/**`, `/tickets/**`, `/users/me`,
   `/sales/**/queue`. Organiser: `/organiser/**`. Admin: `/admin/**`. Provider callback:
   `POST /payments/simulated/callback` (authenticated by HMAC signature, not JWT).
+- Pagination (D-04, since T019): `page` (0-based, default 0, ≥ 0) and `size` (default 20, 1–100); out-of-range →
+  `400 VALIDATION_FAILED`. Response `shared.api.PageResponse` `{content, page, size, totalElements, totalPages}`;
+  filtering and paging in the database, with a deterministic order.
 - Mutating, retry-prone endpoints (`POST /reservations`, `POST /reservations/{id}/checkout`) require an
   `Idempotency-Key` header (UUID recommended).
 - Error codes: the `code` property of every error response, defined in `shared.error.ErrorCode` (the enum holds the
@@ -328,7 +331,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T016 | Login and JWT issuance | Must | COMPLETED |
 | T017 | JWT authentication, roles and `/users/me` | Must | COMPLETED |
 | T018 | Admin bootstrap and organiser provisioning | Must | COMPLETED |
-| T019 | Admin user management API | Must | NOT STARTED |
+| T019 | Admin user management API | Must | COMPLETED |
 | T020 | OpenAPI / Swagger UI | Should | NOT STARTED |
 | T021 | Events and ticket categories schema | Must | NOT STARTED |
 | T022 | Organiser event draft API | Must | NOT STARTED |
@@ -1241,7 +1244,7 @@ exist at the time). The global definition of done (§7) applies to every task in
   - Manual verification by the user: instructions in the T018 report; not performed by Claude.
 
 #### T019 — Admin user management API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T018
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T018
 - **Objective:** Admin can list and suspend/reactivate users (SRS §2.2).
 - **Scope:** `GET /api/v1/admin/users?page&size&query&role`; `POST /admin/users/{id}/suspend` and `/reactivate`.
   Suspended users cannot log in; existing tokens remain valid until expiry (documented limitation; short TTL).
@@ -1250,6 +1253,41 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** As admin, list users (`Invoke-RestMethod ... /admin/users -Headers ...`), suspend Alice,
   then Alice's login → 403 `ACCOUNT_SUSPENDED`; reactivate → login works.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-20):**
+  - `shared.api.PageResponse<T>` (first paginated endpoint; conventions added to §5.1). `identity.api.AdminUserController`:
+    `GET /api/v1/admin/users` (`page` @Min(0) default 0, `size` @Min(1) @Max(100) default 20, `query` @Size(max 254),
+    `role` @Pattern `(CUSTOMER|ORGANISER|ADMIN)?`, empty = all; built-in MVC method validation → `400 VALIDATION_FAILED`
+    with the parameter as `field`), `POST /{id}/suspend`, `POST /{id}/reactivate` (no body) → `UserResponse`.
+  - `identity.application.UserManagementService`: list via `UserRepository.search` (native SQL, `LIMIT/OFFSET` +
+    `COUNT(*)`, `ORDER BY id`; `query` = stripped substring of email OR display name, `%`/`_`/`!` escaped with `!`;
+    case/accent behaviour from the column collations: email as_ci, display name ai_ci; no new index — leading-wildcard
+    LIKE cannot use one). Suspend/reactivate: own account → `403 ACCESS_DENIED` (both actions); suspending another
+    `ADMIN` → `403 ACCESS_DENIED` (**policy decision in T019**, consistent with T018: admins are managed by the
+    bootstrap only, and admins with still-valid tokens could otherwise suspend each other); reactivating an admin is
+    allowed; unknown → `404`; repeated calls are idempotent `200` without any write.
+  - `User.suspend(Instant)` / `reactivate(Instant)` (status + `updatedAt`, no-op if already in that status).
+  - **Concurrency fix:** `UserRepository.findByIdForUpdate` (`PESSIMISTIC_WRITE`, `SELECT ... FOR UPDATE`) used by
+    suspend/reactivate **and by `UserRoleService` (T018)**: Hibernate updates all columns, so a concurrent role change
+    and suspension could otherwise overwrite each other. Behaviour of the role change is otherwise unchanged (its unit
+    test stubs the renamed lookup).
+  - Login/JWT unchanged: suspended → `403 ACCOUNT_SUSPENDED` (T016); existing tokens stay valid until expiry; no
+    revocation. No migration, no new dependency, no env var.
+  - Test changed because an endpoint now exists: `CurrentUserApiIT` used `GET /api/v1/admin/users` as an admin path
+    *without* an endpoint (admin token → 404); it now uses `/api/v1/admin/no-endpoint-here` (same 403-vs-404 check).
+  - Tests: unit — `UserTest` (+3), `PageResponseTest` (4), `UserManagementServiceTest` (17),
+    `AdminUserControllerTest` (18). Integration — `AdminUserManagementApiIT` (17, `tixrush_test_db`: list order and
+    safe fields, database pagination (25 users, pages 10/10/5, no overlap, past-the-end page), page/size validation,
+    email search case-insensitive, display-name search case- and accent-insensitive, literal wildcards, role filters
+    and combination, 403/401 with correlation IDs; suspend/reactivate customer and organiser with only status changed,
+    idempotency without writes, self 403, other admin 403, non-admin 403, 401, 404; suspended login 403
+    `ACCOUNT_SUSPENDED` then 200 after reactivation; pre-suspension token still valid; 10 rounds of concurrent role
+    change + suspension → both persisted).
+  - Automated verification by Claude: `.\mvnw.cmd test` → **438 unit tests** pass (was 396); `.\mvnw.cmd clean verify`
+    → **438 unit + 88 integration tests** pass (was 71); Flyway connected only to `tixrush_test_db`; log has no
+    password or hash.
+  - Manual verification: **OPTIONAL** — performed by Claude (packaged jar on port 18080 against `tixrush_test_db`,
+    random JWT key and bootstrap password never printed; 30 HTTP checks passed; test rows removed afterwards). See the
+    T019 report.
 
 #### T020 — OpenAPI / Swagger UI
 - **Status:** NOT STARTED · **Priority:** Should · **Depends on:** T017
@@ -2158,3 +2196,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T016 follow-up (user's manual run): startup failed with `JWT_SECRET is not valid base64` although `backend/.env` was valid; cause: a stray user-level Windows `JWT_SECRET` environment variable (not base64) overriding `.env`. Documented in README troubleshooting. Also corrected the documented key-generation command (README, `.env.example`, T016 manual step, `JwtConfiguration` hint): `Get-Random` is not cryptographically secure → `RandomNumberGenerator`. No code behaviour changed. |
 | 2026-12-20 | T017 COMPLETED: `role` claim → `ROLE_*` (allow-list, `FACTOR_BEARER` kept), URL rules `/api/v1/admin/**` → ADMIN, `/api/v1/organiser/**` → ORGANISER (no role hierarchy: admins get 403 on organiser paths, per §5.1), `GET /api/v1/users/me`, `CurrentUser` helper. No migration, dependency or env var. No decisions changed. |
 | 2026-12-20 | T018 COMPLETED: optional first-admin bootstrap from `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` (no-op if an admin exists; partial/invalid/colliding settings fail startup), `PATCH /api/v1/admin/users/{id}/role` (CUSTOMER ↔ ORGANISER only; no self-change; other admins not changeable). Q-04 resolved. §5.2 row detailed. Policy decision: `ADMIN` is never assignable or removable through the API. No migration. |
+| 2026-12-20 | T019 COMPLETED: `GET /api/v1/admin/users` (database pagination/search/role filter, `PageResponse` introduced, §5.1 pagination convention), `POST /api/v1/admin/users/{id}/suspend|reactivate` (idempotent; no self-change; other admins not suspendable). Row lock added to role changes (T018) and status changes against lost updates. CLAUDE.md: manual-verification classification (ESSENTIAL/OPTIONAL/NOT APPLICABLE), Claude-performed verification, graphical tools preferred. No migration. |

@@ -154,6 +154,54 @@ class UserTest {
     }
 
     @Test
+    void suspendAndReactivateChangeOnlyStatusAndUpdatedAt() {
+        User user = newUser();
+        user.changeRole(Role.ORGANISER, NOW.plusSeconds(1));
+        Instant suspendedAt = NOW.plusSeconds(60);
+        Instant reactivatedAt = NOW.plusSeconds(120);
+
+        assertThat(user.suspend(suspendedAt)).isTrue();
+        assertThat(user.getStatus()).isEqualTo(UserStatus.SUSPENDED);
+        assertThat(user.getUpdatedAt()).isEqualTo(suspendedAt);
+
+        assertThat(user.reactivate(reactivatedAt)).isTrue();
+        assertThat(user.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        assertThat(user.getUpdatedAt()).isEqualTo(reactivatedAt);
+
+        assertThat(user.getRole()).isEqualTo(Role.ORGANISER);
+        assertThat(user.getEmail().value()).isEqualTo("alice@example.com");
+        assertThat(user.getPasswordHash()).isEqualTo(HASH);
+        assertThat(user.getDisplayName()).isEqualTo("Alice");
+        assertThat(user.getCreatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void repeatedStatusTransitionsChangeNothing() {
+        User user = newUser();
+
+        assertThat(user.reactivate(NOW.plusSeconds(10))).isFalse();
+        assertThat(user.getUpdatedAt()).isEqualTo(NOW);
+
+        user.suspend(NOW.plusSeconds(20));
+        assertThat(user.suspend(NOW.plusSeconds(30))).isFalse();
+        assertThat(user.getStatus()).isEqualTo(UserStatus.SUSPENDED);
+        assertThat(user.getUpdatedAt()).isEqualTo(NOW.plusSeconds(20));
+    }
+
+    @Test
+    void statusTransitionsRejectMissingOrEarlyTimesWithoutChangingTheUser() {
+        User user = newUser();
+
+        assertThatIllegalArgumentException().isThrownBy(() -> user.suspend(null));
+        assertThatIllegalArgumentException().isThrownBy(() -> user.suspend(NOW.minusNanos(1000)))
+                .withMessageContaining("before createdAt");
+        assertThat(user.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        user.suspend(NOW.plusSeconds(1));
+        assertThatIllegalArgumentException().isThrownBy(() -> user.reactivate(NOW.minusNanos(1000)));
+        assertThat(user.getStatus()).isEqualTo(UserStatus.SUSPENDED);
+    }
+
+    @Test
     void toStringNeverContainsThePasswordHashOrEmail() {
         assertThat(newUser().toString()).doesNotContain(HASH).doesNotContain("alice@example.com");
     }

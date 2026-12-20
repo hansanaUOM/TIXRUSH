@@ -33,8 +33,9 @@ import org.springframework.test.web.servlet.MvcResult;
  * {@code /api/v1/users/me} and the role namespaces with the issued token. Roles have no API yet (T018), so they are set
  * with SQL in the test database only, before logging in (the token carries the role at login time).
  *
- * <p>No organiser or admin endpoints exist yet, so the role rules are checked on unmapped paths inside those
- * namespaces: a forbidden role gets 403 before routing, an allowed role passes the rule and gets the normal 404.
+ * <p>The role rules are checked on paths <em>without</em> an endpoint inside those namespaces (independent of which
+ * organiser/admin endpoints exist): a forbidden role gets 403 before routing, an allowed role passes the rule and gets
+ * the normal 404.
  */
 @MySqlIntegrationTest
 @AutoConfigureMockMvc
@@ -43,7 +44,8 @@ class CurrentUserApiIT {
 
     private static final String PASSWORD = "test-only-Passw0rd!";
     private static final String ME = "/api/v1/users/me";
-    private static final String ADMIN_PATH = "/api/v1/admin/users";
+    // An admin path without an endpoint (GET /api/v1/admin/users exists since T019, so it is not used here).
+    private static final String ADMIN_PATH = "/api/v1/admin/no-endpoint-here";
     private static final String ORGANISER_PATH = "/api/v1/organiser/events";
 
     @Autowired

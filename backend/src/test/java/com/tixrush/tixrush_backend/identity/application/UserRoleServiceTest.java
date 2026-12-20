@@ -40,7 +40,7 @@ class UserRoleServiceTest {
         User user = new User(EmailAddress.of("user" + id + "@example.com"), "{bcrypt}test-only-hash", "User " + id,
                 role, CREATED);
         ReflectionTestUtils.setField(user, "id", id);
-        given(userRepository.findById(id)).willReturn(Optional.of(user));
+        given(userRepository.findByIdForUpdate(id)).willReturn(Optional.of(user));
         return user;
     }
 
@@ -102,7 +102,7 @@ class UserRoleServiceTest {
             assertDenied(() -> service.changeRole(ADMIN_ID, ADMIN_ID, role), ErrorCode.ACCESS_DENIED,
                     UserRoleService.SELF_CHANGE_DETAIL);
         }
-        verify(userRepository, never()).findById(anyLong());
+        verify(userRepository, never()).findByIdForUpdate(anyLong());
     }
 
     @Test
@@ -116,7 +116,7 @@ class UserRoleServiceTest {
 
     @Test
     void unknownTargetIsNotFound() {
-        given(userRepository.findById(99L)).willReturn(Optional.empty());
+        given(userRepository.findByIdForUpdate(99L)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.changeRole(ADMIN_ID, 99L, Role.ORGANISER))
                 .isInstanceOf(NotFoundException.class)

@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T018).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T019).
 
 ## 1. Style: modular monolith
 
@@ -16,15 +16,15 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T018)
+### Current implementation state (T019)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
-| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018) | User listing, suspension and reactivation (T019) |
-| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
+| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
 `identity` is the only module with code; all other modules are still package skeletons.
 
@@ -140,7 +140,9 @@ business rules.
 
 | Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014), `JwtConfiguration`, `JwtProperties` (T016), `JwtRoleAuthoritiesConverter`, `CurrentUser` (T017) | Stateless filter chain, public-path and role rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`, JWT signing key/encoder/decoder, bearer-token authentication, role authorities and the current user id. See §6. |
 
-Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
+`shared.api.PageResponse` (T019, D-04) is the response of every paginated endpoint: `{content, page, size, totalElements, totalPages}`; `page` is 0-based (default 0), `size` defaults to 20 and is limited to 1–100; out-of-range values get `400 VALIDATION_FAILED` (not clamped). Spring Data's `Page` is never serialised.
+
+Planned additions: the transactional outbox (T043).
 
 ## 6. Security baseline (T014), bearer tokens (T016) and roles (T017)
 
@@ -343,6 +345,39 @@ self-registration. `PATCH /api/v1/admin/users/{id}/role` `{"role": "ORGANISER" |
 **Tokens are not updated.** The `role` claim is written at login, so the changed user keeps their old role in
 existing tokens until they expire (≤ 60 min) and must log in again for the new one. There is no revocation or
 refresh (D-06). `/users/me` already shows the new database role.
+
+### 7.4 Admin user management (T019)
+
+All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles `403`, no/invalid token `401`).
+`identity.api.AdminUserController` → `identity.application.UserManagementService`.
+
+**`GET /api/v1/admin/users?page&size&query&role`** → `200` `PageResponse<UserResponse>` (the 6 safe fields; no hash).
+- `page` ≥ 0 (default 0), `size` 1–100 (default 20); `query` at most 254 characters; `role` exactly `CUSTOMER`,
+  `ORGANISER` or `ADMIN` (empty = all). Violations → `400 VALIDATION_FAILED` with `errors[].field` = the parameter;
+  non-numeric `page`/`size` → `400 INVALID_REQUEST`.
+- **Filtering and paging happen in MySQL** (`UserRepository.search`, a native query with `LIMIT/OFFSET` and a separate
+  `COUNT(*)`), ordered by `id` (oldest first, stable across pages). Nothing is paginated in Java.
+- **Search:** the stripped `query` must occur as a contiguous substring of the email **or** the display name. `%`,
+  `_` and `!` are matched literally (escaped with `!`, the `LIKE ... ESCAPE` character). Case and accents follow the
+  column collations: email `utf8mb4_0900_as_ci` (case-insensitive, accent-sensitive), display name
+  `utf8mb4_0900_ai_ci` (case- and accent-insensitive, so `jose` finds "José"). `query` and `role` combine with AND.
+- **No new index:** a leading-wildcard `LIKE` cannot use a B-tree index and `role` has three values, so an index would
+  not help at this size; revisit with real data volumes (full scan of `users` per request).
+
+**`POST /api/v1/admin/users/{id}/suspend`** and **`/reactivate`** (no body) → `200` `UserResponse`.
+- `User.suspend(now)` / `reactivate(now)` change only `status` and `updatedAt`; role, email, password and name are
+  kept; nothing is deleted. Repeating either is an idempotent `200` that changes nothing (not even `updated_at`).
+- Own account → `403 ACCESS_DENIED` "Administrators cannot change the status of their own account." (both actions: a
+  suspended admin's still-valid token must not undo its own suspension). Another `ADMIN` cannot be suspended →
+  `403 ACCESS_DENIED` (admins are managed only by the bootstrap; otherwise two admins could suspend each other with
+  still-valid tokens and lock the platform out). Reactivating an admin suspended outside the API is allowed. Unknown id
+  → `404 NOT_FOUND`.
+- **Row lock:** suspension, reactivation and role changes (T018) load the user with `findByIdForUpdate`
+  (`SELECT ... FOR UPDATE`) in their transaction. Hibernate writes every column on update, so without the lock a
+  concurrent role change and suspension of the same user could overwrite each other (tested: both changes persist).
+
+**Effect on authentication.** A suspended user cannot log in (`403 ACCOUNT_SUSPENDED`, T016) until reactivated. Neither role changes nor suspensions revoke tokens that were already issued: they stay valid until they expire (60 minutes by default, D-06; no revocation in v1). A suspended user's existing token therefore keeps working (e.g. `/users/me` shows
+`status: SUSPENDED`) until expiry; short TTL is the mitigation.
 
 ## 8. HTTP request flow
 

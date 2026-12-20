@@ -70,7 +70,8 @@ public class UserRoleService {
         if (actingAdminId == targetUserId) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED, SELF_CHANGE_DETAIL);
         }
-        User target = userRepository.findById(targetUserId)
+        // Row lock: a concurrent suspension (T019) of the same user must not be overwritten by this update.
+        User target = userRepository.findByIdForUpdate(targetUserId)
                 .orElseThrow(() -> new NotFoundException(UserProfileService.USER_NOT_FOUND_DETAIL));
         if (target.getRole() == Role.ADMIN) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED, ADMIN_TARGET_DETAIL);
