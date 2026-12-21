@@ -12,29 +12,40 @@ import java.util.Locale;
 import org.junit.jupiter.api.Test;
 
 /**
- * T021: {@code V3__create_events_and_ticket_categories.sql} only creates the two new catalog tables. It contains no
- * statement that could change or remove existing objects or data (users, earlier migrations), so applying it to a
- * database that already holds users (e.g. the developer's {@code tixrush_db}) only adds empty tables. No database.
+ * T021/T024: {@code V3__create_events_and_ticket_categories.sql} and {@code V4__create_flash_sales_and_sale_products.sql}
+ * each only create their two new catalog tables. They contain no statement that could change or remove existing
+ * objects or data (users, events, earlier migrations), so applying them to a database that already holds data (e.g. the
+ * developer's {@code tixrush_db}) only adds empty tables. No database.
  */
 class CatalogMigrationScriptTest {
 
-    private static final String SCRIPT = "/db/migration/V3__create_events_and_ticket_categories.sql";
+    private static final String V3 = "/db/migration/V3__create_events_and_ticket_categories.sql";
+    private static final String V4 = "/db/migration/V4__create_flash_sales_and_sale_products.sql";
 
     @Test
     void v3OnlyCreatesTheEventsAndTicketCategoriesTables() throws IOException {
-        List<String> statements = statements(readScript());
-
-        assertThat(statements).hasSize(2);
-        assertThat(statements.get(0)).startsWith("create table events (");
-        assertThat(statements.get(1)).startsWith("create table ticket_categories (");
-        assertThat(String.join("\n", statements))
-                .doesNotContain("alter table", "drop ", "delete ", "update ", "insert ", "truncate ", "rename ",
-                        "on delete cascade", "on update cascade");
+        assertOnlyCreates(V3, "events", "ticket_categories");
     }
 
-    private static String readScript() throws IOException {
-        try (InputStream in = CatalogMigrationScriptTest.class.getResourceAsStream(SCRIPT)) {
-            assertThat(in).as(SCRIPT).isNotNull();
+    @Test
+    void v4OnlyCreatesTheFlashSalesAndSaleProductsTables() throws IOException {
+        assertOnlyCreates(V4, "flash_sales", "sale_products");
+    }
+
+    private static void assertOnlyCreates(String script, String firstTable, String secondTable) throws IOException {
+        List<String> statements = statements(readScript(script));
+
+        assertThat(statements).hasSize(2);
+        assertThat(statements.get(0)).startsWith("create table " + firstTable + " (");
+        assertThat(statements.get(1)).startsWith("create table " + secondTable + " (");
+        assertThat(String.join("\n", statements))
+                .doesNotContain("alter table", "drop ", "delete ", "update ", "insert ", "truncate ", "rename ",
+                        "on delete cascade", "on update cascade", "set null");
+    }
+
+    private static String readScript(String script) throws IOException {
+        try (InputStream in = CatalogMigrationScriptTest.class.getResourceAsStream(script)) {
+            assertThat(in).as(script).isNotNull();
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
     }

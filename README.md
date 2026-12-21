@@ -319,15 +319,19 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
   edited migrations with a checksum validation error.
 - **Hibernate only validates** (`spring.jpa.hibernate.ddl-auto=validate`). It checks that entities match the
   Flyway-created tables and never creates or alters anything.
-- **Current state:** three migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
+- **Current state:** four migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
   `V2__create_users.sql` (T013) creates the `users` table: email unique **case-insensitively** in MySQL itself
   (explicit `utf8mb4_0900_as_ci` collation on the column, plus a CHECK that the stored email is lower-case and
   trimmed), CHECK constraints for role and status, and UTC `DATETIME(6)` timestamps.
   `V3__create_events_and_ticket_categories.sql` (T021) creates `events` (organiser foreign key to `users`, status
   `DRAFT`/`PUBLISHED`/`CANCELLED`, CHECK that the sale ends after it starts) and `ticket_categories` (foreign key to
   `events`, `DECIMAL(12,2)` price with CHECK `>= 0`, CHECKs for positive sellable quantity and per-user limit, category
-  name unique per event, case-insensitively). It only adds tables; existing users are untouched. Further tables arrive
-  with later tasks (inventory pools are created by T026).
+  name unique per event, case-insensitively). It only adds tables; existing users are untouched.
+  `V4__create_flash_sales_and_sale_products.sql` (T024) creates `flash_sales` (organiser-owned: foreign key to `users`,
+  status `DRAFT`/`PUBLISHED`/`CANCELLED`, CHECK that the sale ends after it starts) and `sale_products` (foreign key to
+  `flash_sales`, optional description, the same `DECIMAL(12,2)` price, quantity and per-user-limit CHECKs as ticket
+  categories; product names are not required to be unique). It only adds tables; existing data is untouched. Further
+  tables arrive with later tasks (inventory pools are created by T026).
 - Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
 
 ### Checking the migration history
@@ -345,8 +349,9 @@ FROM tixrush_test_db.flyway_schema_history
 ORDER BY installed_rank;
 ```
 
-Each should return two rows, both with `type = SQL` and `success = 1`: version `1` (`baseline`,
-`V1__baseline.sql`) and version `2` (`create users`, `V2__create_users.sql`). When a database receives new
+Each should return four rows, all with `type = SQL` and `success = 1`: version `1` (`baseline`,
+`V1__baseline.sql`), `2` (`create users`), `3` (`create events and ticket categories`) and `4` (`create flash sales
+and sale products`). When a database receives new
 migrations, the backend log shows `Successfully applied ... migration(s) to schema ...`, and
 `Schema ... is up to date. No migration necessary.` after that.
 
@@ -405,8 +410,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (548 tests at T023), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (548 unit + 179 integration tests at T023) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (574 tests at T024), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (574 unit + 209 integration tests at T024) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -501,7 +506,7 @@ revocation in v1.
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
 | P2 | Authentication and authorisation | Done: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI for local development (T020) done. Phase complete |
-| P3 | Events, ticket categories, flash sales, inventory pools | In progress: events and ticket categories persistence (T021: tables with database constraints, entities, repositories; platform currency `LKR`) done; organiser event draft API (T022: create, list, view and edit own DRAFT events) done; ticket-category management (T023: add, edit and delete categories of own DRAFT events; event detail lists them) done. No flash sales, publishing or public catalogue yet |
+| P3 | Events, ticket categories, flash sales, inventory pools | In progress: events and ticket categories persistence (T021: tables with database constraints, entities, repositories; platform currency `LKR`) done; organiser event draft API (T022: create, list, view and edit own DRAFT events) done; ticket-category management (T023: add, edit and delete categories of own DRAFT events; event detail lists them) done; flash sales and sale products persistence (T024: organiser-owned flash sales and their products, tables with database constraints, entities, repositories) done. No flash-sale API, publishing or public catalogue yet |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
 | P6 | Simulated payments, orders, tickets, failure scenarios | Not started |

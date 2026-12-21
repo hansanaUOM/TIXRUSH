@@ -51,13 +51,13 @@ public class TicketCategory {
     public static final int NAME_MAX_LENGTH = 100;
 
     /** Decimal places of {@code ticket_categories.price} ({@code DECIMAL(12,2)}). */
-    public static final int PRICE_SCALE = 2;
+    public static final int PRICE_SCALE = CatalogRules.PRICE_SCALE;
 
     /** Total digits of {@code ticket_categories.price} ({@code DECIMAL(12,2)}). */
-    public static final int PRICE_PRECISION = 12;
+    public static final int PRICE_PRECISION = CatalogRules.PRICE_PRECISION;
 
     /** Largest storable price, {@code 9999999999.99}. */
-    public static final BigDecimal MAX_PRICE = new BigDecimal("9999999999.99");
+    public static final BigDecimal MAX_PRICE = CatalogRules.MAX_PRICE;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -145,17 +145,7 @@ public class TicketCategory {
     }
 
     private static BigDecimal requireValidPrice(BigDecimal price) {
-        requireNonNull(price, "price");
-        if (price.signum() < 0) {
-            throw new IllegalArgumentException("price must not be negative");
-        }
-        if (price.stripTrailingZeros().scale() > PRICE_SCALE) {
-            throw new IllegalArgumentException("price must not have more than " + PRICE_SCALE + " decimal places");
-        }
-        if (price.compareTo(MAX_PRICE) > 0) {
-            throw new IllegalArgumentException("price must not be greater than " + MAX_PRICE.toPlainString());
-        }
-        return price.setScale(PRICE_SCALE);
+        return CatalogRules.requirePrice(price);
     }
 
     public Long getId() {

@@ -1,6 +1,7 @@
 package com.tixrush.tixrush_backend.catalog.domain;
 
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireNonNull;
+import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireSaleWindow;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireText;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.toStoredPrecision;
 
@@ -59,7 +60,7 @@ public class Event {
     /** Column length of {@code events.venue}. */
     public static final int VENUE_MAX_LENGTH = 200;
 
-    static final String SALE_WINDOW_DETAIL = "The sale must end after it starts (saleEndsAt after saleStartsAt).";
+    static final String SALE_WINDOW_DETAIL = CatalogRules.SALE_WINDOW_DETAIL;
     static final String EVENT_START_DETAIL = "The event must start after the sale starts (eventStartsAt after "
             + "saleStartsAt).";
     static final String NOT_DRAFT_DETAIL = "Only draft events can be edited.";
@@ -189,9 +190,7 @@ public class Event {
             Instant eventStart = toStoredPrecision(requireNonNull(eventStartsAt, "eventStartsAt"));
             Instant saleStart = toStoredPrecision(requireNonNull(saleStartsAt, "saleStartsAt"));
             Instant saleEnd = toStoredPrecision(requireNonNull(saleEndsAt, "saleEndsAt"));
-            if (!saleEnd.isAfter(saleStart)) {
-                throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, SALE_WINDOW_DETAIL);
-            }
+            requireSaleWindow(saleStart, saleEnd);
             if (!eventStart.isAfter(saleStart)) {
                 throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, EVENT_START_DETAIL);
             }

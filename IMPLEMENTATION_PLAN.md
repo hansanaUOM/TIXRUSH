@@ -127,8 +127,8 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | identity | `users` | `email` VARCHAR(254) `utf8mb4_0900_as_ci` UNIQUE (`uk_users_email`, case-insensitive in MySQL) + CHECK stored lower-case/trimmed, `password_hash` VARCHAR(255), `display_name` VARCHAR(100), `role` (CUSTOMER/ORGANISER/ADMIN) and `status` (ACTIVE/SUSPENDED) `ascii_bin` with CHECKs, `created_at`/`updated_at` DATETIME(6) UTC (implemented, V2) | T013 |
 | catalog | `events` | `organiser_id` BIGINT FK users (`fk_events_organiser`, no cascade; INDEX `idx_events_organiser_id`; entity maps only the id, D-03), `title` VARCHAR(200) and `venue` VARCHAR(200) non-blank, `description` TEXT NULL (non-blank, ≤ 5000 chars when present), `event_starts_at`/`sale_starts_at`/`sale_ends_at`/`created_at`/`updated_at` DATETIME(6) UTC, `status` (DRAFT/PUBLISHED/CANCELLED) `ascii_bin` + CHECK, CHECK `sale_ends_at > sale_starts_at` (`ck_events_sale_window`), CHECK `updated_at >= created_at` (implemented, V3) | T021 |
 | catalog | `ticket_categories` | `event_id` FK events (`fk_ticket_categories_event`, no cascade), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, UNIQUE(event_id, name) (`uk_ticket_categories_event_name`: case-insensitive, accent-sensitive; also the event lookup/FK index), `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V3) | T021 |
-| catalog | `flash_sales` | `organiser_id` FK, `title`, `description`, `sale_starts_at`, `sale_ends_at`, `status` | T024 |
-| catalog | `sale_products` | `flash_sale_id` FK, `name`, `description`, `price`, `sellable_quantity`, `per_user_limit` | T024 |
+| catalog | `flash_sales` | `organiser_id` BIGINT FK users (`fk_flash_sales_organiser`, no cascade; INDEX `idx_flash_sales_organiser_id`; entity maps only the id, D-03, Q-05), `title` VARCHAR(200) non-blank, `description` TEXT NULL (non-blank, ≤ 5000 chars when present), `sale_starts_at`/`sale_ends_at`/`created_at`/`updated_at` DATETIME(6) UTC, `status` (DRAFT/PUBLISHED/CANCELLED) `ascii_bin` + binary-exact CHECK, CHECK `sale_ends_at > sale_starts_at` (`ck_flash_sales_sale_window`), CHECK `updated_at >= created_at` (implemented, V4) | T024 |
+| catalog | `sale_products` | `flash_sale_id` FK flash_sales (`fk_sale_products_flash_sale`, no cascade; INDEX `idx_sale_products_flash_sale_id`), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs; **not unique** per flash sale, T024 decision), `description` TEXT NULL (non-blank, ≤ 5000 when present), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V4) | T024 |
 | inventory | `inventory_pools` | `source_type` (TICKET_CATEGORY/SALE_PRODUCT), `source_id`, UNIQUE(source_type, source_id), `total/available/held/sold_quantity`, `status` (ACTIVE/CLOSED), CHECKs per D-12 | T026 |
 | reservation | `reservations` | `user_id`, `inventory_pool_id`, `quantity`, `unit_price`, `total_amount`, `status`, `expires_at`, `payment_deadline`, `idempotency_key`, `request_fingerprint`, `payment_attempts`, `version`, UNIQUE(user_id, idempotency_key), INDEX(status, expires_at) | T034 |
 | reservation | `customer_pool_usage` | PK(user_id, inventory_pool_id), `active_quantity` ≥ 0 | T036 |
@@ -274,7 +274,7 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 | Q-02 | Platform currency (single currency). | **Resolved (T021):** `LKR`, configured as `tixrush.currency` (default `LKR`, D-10); displayed with `Intl.NumberFormat` (frontend tasks). | T021 |
 | Q-03 | Default hold duration, payment timeout, max payment attempts, max quantity per request. | 10 min, 2 min, 3, 10. | T035 / T046 |
 | Q-04 | Can organisers self-register, or are they created/promoted by an admin? | **Resolved (T018):** an admin promotes an existing customer account (`PATCH /api/v1/admin/users/{id}/role`); no organiser self-registration. | T018 |
-| Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | Yes — organisers own both events and flash sales. | T024 |
+| Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | **Resolved (T024):** yes — organisers own both events and flash sales (`flash_sales.organiser_id` → `users.id`, stored as an id like `events.organiser_id`). | T024 |
 | Q-06 | One ticket per unit or one ticket per order? (FR-29 allows either.) | One ticket per unit. | T050 |
 | Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | Allow cancellation; mark sale CANCELLED; refunds out of scope; show orders as "event cancelled". | T027 |
 | Q-08 | Hosting target (P12). | Decide in T099 after core is stable. | T099 |
@@ -337,7 +337,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T021 | Events and ticket categories schema | Must | COMPLETED |
 | T022 | Organiser event draft API | Must | COMPLETED |
 | T023 | Ticket category management API | Must | COMPLETED |
-| T024 | Flash sales and sale products schema | Must | NOT STARTED |
+| T024 | Flash sales and sale products schema | Must | COMPLETED |
 | T025 | Organiser flash-sale draft API | Must | NOT STARTED |
 | T026 | Inventory pool schema with invariant constraints | Must | NOT STARTED |
 | T027 | Publish and cancel events | Must | NOT STARTED |
@@ -1517,18 +1517,70 @@ exist at the time). The global definition of done (§7) applies to every task in
     changed: 39/39 checks passed; no token, password or secret in the application log.
 
 #### T024 — Flash sales and sale products schema
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T021
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T021
 - **Objective:** Persist flash sales and products (Q-05: organiser-owned).
 - **Scope:** `V4__create_flash_sales_and_sale_products.sql`; entities/repositories; constraints as T021.
 - **Acceptance criteria / verification:** As T021 (repository ITs for constraints).
 - **Manual verification:** Not applicable — verified through MySQL integration tests.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Migration** `V4__create_flash_sales_and_sale_products.sql` (creates only the two tables; columns in the §4.1
+    rows; same charset/collation/timestamp/status conventions as V3). Constraints: `fk_flash_sales_organiser` →
+    `users(id)`, `fk_sale_products_flash_sale` → `flash_sales(id)` (no cascades: deleting a user with flash sales or a
+    flash sale with products is rejected, MySQL 1451); indexes `idx_flash_sales_organiser_id`,
+    `idx_sale_products_flash_sale_id`; CHECKs `ck_flash_sales_title_not_blank`, `ck_flash_sales_description_valid`,
+    `ck_flash_sales_sale_window`, `ck_flash_sales_status`, `ck_flash_sales_updated_not_before_created`,
+    `ck_sale_products_name_not_blank`, `ck_sale_products_name_trimmed`, `ck_sale_products_description_valid`,
+    `ck_sale_products_price_non_negative`, `ck_sale_products_quantity_positive`, `ck_sale_products_limit_positive`,
+    `ck_sale_products_updated_not_before_created`. No inventory pools (T026).
+  - **Q-05 resolved:** flash sales are owned by organisers (`organiser_id`, the SRS's `seller_id`), mapped as a plain
+    `Long` exactly like `Event` (D-03). A flash sale has no venue and no event start: its sale window is its schedule.
+  - **Decision — product names are not unique within a flash sale.** The SRS (§7) lists only "product details" for
+    SaleProduct and asks for unique constraints "where appropriate" (idempotency keys, provider/order/ticket
+    references); nothing establishes unique product names, and products may legitimately share a name with a
+    different description (variants). So V4 has no unique key on `(flash_sale_id, name)` (unlike ticket categories,
+    T021). `name` still uses `utf8mb4_0900_as_ci` like `ticket_categories.name`, so a later unique key, if ever wanted
+    (T025 could propose one in a new migration), would behave the same way without changing the column.
+  - **Finding — padded status values.** `ascii_bin` is a PAD SPACE collation, so `status IN ('DRAFT', ...)` also
+    accepts `'DRAFT '` (found by the new status IT). V4's `ck_flash_sales_status` compares `CAST(status AS BINARY)` and
+    rejects it. V3's `ck_events_status` (and V2's role/status CHECKs) have the same gap; they are applied and were not
+    changed — a later migration could tighten them (not needed for correctness: only the application writes status).
+  - **Domain** (`catalog.domain`): `FlashSaleStatus` (DRAFT/PUBLISHED/CANCELLED); `FlashSale` (constructor creates
+    DRAFT; organiser id > 0, non-blank title ≤ 200, optional non-blank description ≤ 5000, sale end strictly after start
+    at microsecond precision → `400 INVALID_SALE_CONFIGURATION` with the same detail as events; `requireDraft()` →
+    `409 INVALID_STATE_TRANSITION`; no other mutators); `SaleProduct` (`@ManyToOne(LAZY)` to `FlashSale`; constructor
+    requires a DRAFT flash sale; name stripped, non-blank ≤ 100; optional non-blank description ≤ 5000; price
+    non-negative, ≤ 2 meaningful decimal places — **rejected, not rounded** — ≤ 9999999999.99, scale 2; quantity and
+    limit > 0; no mutators). **Shared rules:** the sale-window rule and the price rule moved into `CatalogRules`
+    (`requireSaleWindow`, `requirePrice`), used by `Event`/`FlashSale` and `TicketCategory`/`SaleProduct`, so both kinds
+    of sale validate identically (prepares T025's "no duplication" requirement; `Event`/`TicketCategory` behaviour and
+    messages unchanged).
+  - **Repositories** (`catalog.infrastructure`): `FlashSaleRepository.findByIdAndOrganiserId`,
+    `findByIdAndOrganiserIdForUpdate` (owner-scoped `SELECT ... FOR UPDATE` for T025 edits/product mutations and T028
+    publish/cancel, as `EventRepository`), `findByOrganiserIdOrderByIdAsc(Pageable)`;
+    `SaleProductRepository.findByFlashSaleIdOrderByIdAsc`, `findByIdAndFlashSaleId`.
+  - **Tests:** unit `FlashSaleTest` (13), `SaleProductTest` (12), `CatalogMigrationScriptTest` (1 → 2: V4 holds only
+    the two `CREATE TABLE` statements); MySQL ITs `FlashSaleRepositoryIT` (13: persistence with organiser id and
+    microsecond UTC times, owner-scoped find, paging, row lock held until commit (`FOR UPDATE NOWAIT` from a second
+    connection fails with 3572), FKs 1452/1451, every CHECK by plain SQL, coexistence with events/categories),
+    `SaleProductRepositoryIT` (15: persistence, exact decimals and largest values, ordered listing, scoped find, FK,
+    duplicate names allowed, every CHECK by plain SQL, 1264 overflow, MySQL's silent rounding), `CatalogSchemaIT`
+    (6 → 8: Flyway history V1–V4, all four entities in the Hibernate metamodel, V4 keys/indexes/FK rules, all 24 CHECKs
+    enforced, V4 column definitions identical to the matching `events`/`ticket_categories` columns).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 574 tests, Failsafe 209 tests, 0 failures, errors
+    or skipped. During development the first V4 draft was applied to `tixrush_test_db` only; after the status finding
+    its two (empty) tables and history row were removed there (guarded to `tixrush_test_db`) and the corrected V4 was
+    applied by the next run. `tixrush_db` was not used; it receives V4 (two new empty tables, existing data untouched)
+    the next time the user starts the backend. No env var, no dependency change.
 
 #### T025 — Organiser flash-sale draft API
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T022, T024
 - **Objective:** Organisers create/edit draft flash sales and their products.
 - **Scope:** `/api/v1/organiser/flash-sales` CRUD (DRAFT only) + nested `/products`; reuse validation from T022 (no
-  duplication — shared sale-window validator).
+  duplication — shared sale-window validator). (T024 already provides the shared domain rules
+  `CatalogRules.requireSaleWindow`/`requirePrice`, `FlashSale.requireDraft()`, the owner-scoped
+  `FlashSaleRepository.findByIdAndOrganiserIdForUpdate` and `SaleProductRepository.findByIdAndFlashSaleId`; product
+  names are not unique, see T024.)
 - **Acceptance criteria:** Same ownership/validation guarantees as T022/T023.
 - **Automated verification:** API ITs.
 - **Manual verification:** Create a flash sale with one product (price 999.99, quantity 50, limit 2) via
@@ -2379,3 +2431,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-21 | T021 COMPLETED: `V3__create_events_and_ticket_categories.sql`, `Event`/`EventStatus`/`TicketCategory`, `EventRepository`/`TicketCategoryRepository`; §4.1 rows refined. **Q-02 resolved: `LKR`** via `tixrush.currency` (D-10 updated; first component of `TixrushProperties`). `Event` references its organiser by id (D-03 kept, chosen with the user; `docs/architecture.md` §4 clarifies that database foreign keys to another module's table are allowed; same one-line convention added to CLAUDE.md). No env var, no dependency change. |
 | 2026-12-21 | T022 COMPLETED: organiser event draft API (`POST/GET /api/v1/organiser/events`, `GET/PUT /api/v1/organiser/events/{id}`), owner-scoped queries (404 for other organisers' events), row lock on edit, `Event.updateDraft` and the event-start-after-sale-start rule. **§5.1 refined:** `INVALID_SALE_CONFIGURATION` 422 → 400. Times validated by `ApiTimestamp` (ISO-8601 with offset). Two identity ITs moved off `/api/v1/organiser/events` as an endpoint-less probe. No migration, env var or dependency change; no decisions changed. |
 | 2026-12-21 | T023 COMPLETED: ticket-category create/update/delete under `/api/v1/organiser/events/{eventId}/ticket-categories`, event detail includes `ticketCategories`; category mutations lock the owned parent event (T022's `findByIdAndOrganiserIdForUpdate`); `Event.requireDraft`, `TicketCategory.update`. **§5.1:** new code `DUPLICATE_TICKET_CATEGORY_NAME` (409). New `shared.persistence.UniqueConstraintViolations`. Jackson `accept-float-as-int=false` (fractional numbers for integer fields → 400). No migration, env var or dependency change; no decisions changed. |
+| 2026-12-21 | T024 COMPLETED: `V4__create_flash_sales_and_sale_products.sql`, `FlashSale`/`FlashSaleStatus`/`SaleProduct`, `FlashSaleRepository`/`SaleProductRepository`; §4.1 rows refined. **Q-05 resolved** (organiser-owned, id only, D-03). Decision: sale-product names are not unique within a flash sale (SRS establishes no such rule). Sale-window and price rules shared in `CatalogRules`. Finding: `ascii_bin` pads spaces, so V4's status CHECK compares binary values (V3's `ck_events_status` gap recorded, unchanged). No env var or dependency change; no decisions changed. |

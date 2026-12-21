@@ -1,15 +1,33 @@
 package com.tixrush.tixrush_backend.catalog.domain;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+
+import com.tixrush.tixrush_backend.shared.error.BusinessException;
+import com.tixrush.tixrush_backend.shared.error.ErrorCode;
 
 /**
  * Argument checks shared by the catalog entities. Violations are programming errors that the API layer prevents with
  * its own request validation (same limits), so they are reported as {@link IllegalArgumentException}. Business rules a
- * client can break with well-formed input (e.g. the event schedule) throw a {@code BusinessException} in the entity
- * instead.
+ * client can break with well-formed input (e.g. the sale window) throw a {@link BusinessException} instead.
+ *
+ * <p>The sale-window rule and the price rule are shared by events/flash sales and ticket categories/sale products
+ * (T024), so both kinds of sale validate identically and the rules exist once.
  */
 final class CatalogRules {
+
+    /** Decimal places of every catalog price column ({@code DECIMAL(12,2)}). */
+    static final int PRICE_SCALE = 2;
+
+    /** Total digits of every catalog price column ({@code DECIMAL(12,2)}). */
+    static final int PRICE_PRECISION = 12;
+
+    /** Largest storable price, {@code 9999999999.99}. */
+    static final BigDecimal MAX_PRICE = new BigDecimal("9999999999.99");
+
+    /** Problem detail of a sale window that does not end after it starts (events and flash sales). */
+    static final String SALE_WINDOW_DETAIL = "The sale must end after it starts (saleEndsAt after saleStartsAt).";
 
     private CatalogRules() {
     }
@@ -41,5 +59,36 @@ final class CatalogRules {
             throw new IllegalArgumentException(name + " must be positive");
         }
         return value;
+    }
+
+    /**
+     * The sale must end strictly after it starts (FR-09; {@code ck_events_sale_window},
+     * {@code ck_flash_sales_sale_window}). Both times must already be at the stored precision.
+     *
+     * @throws BusinessException {@code INVALID_SALE_CONFIGURATION} (400) otherwise
+     */
+    static void requireSaleWindow(Instant saleStartsAt, Instant saleEndsAt) {
+        if (!saleEndsAt.isAfter(saleStartsAt)) {
+            throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, SALE_WINDOW_DETAIL);
+        }
+    }
+
+    /**
+     * A price that is non-negative, has at most {@value #PRICE_SCALE} meaningful decimal places and fits
+     * {@code DECIMAL(12,2)}; returned with scale exactly {@value #PRICE_SCALE}, as stored. A value with more decimal
+     * places is rejected, never rounded (MySQL itself would round it silently).
+     */
+    static BigDecimal requirePrice(BigDecimal price) {
+        requireNonNull(price, "price");
+        if (price.signum() < 0) {
+            throw new IllegalArgumentException("price must not be negative");
+        }
+        if (price.stripTrailingZeros().scale() > PRICE_SCALE) {
+            throw new IllegalArgumentException("price must not have more than " + PRICE_SCALE + " decimal places");
+        }
+        if (price.compareTo(MAX_PRICE) > 0) {
+            throw new IllegalArgumentException("price must not be greater than " + MAX_PRICE.toPlainString());
+        }
+        return price.setScale(PRICE_SCALE);
     }
 }

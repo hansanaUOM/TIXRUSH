@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 
 import com.tixrush.tixrush_backend.catalog.domain.Event;
+import com.tixrush.tixrush_backend.catalog.domain.FlashSale;
 
 /**
  * Test data for the catalog repository ITs. Users are inserted with plain SQL, not through the identity module's
@@ -42,5 +43,9 @@ final class CatalogTestData {
     static Event draftEvent(long organiserId, String title) {
         return new Event(organiserId, title, "Description of " + title, "Nelum Pokuna, Colombo", EVENT_START,
                 SALE_START, SALE_END, CREATED);
+    }
+
+    static FlashSale draftFlashSale(long organiserId, String title) {
+        return new FlashSale(organiserId, title, "Description of " + title, SALE_START, SALE_END, CREATED);
     }
 }

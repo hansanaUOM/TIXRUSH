@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T023).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T024).
 
 ## 1. Style: modular monolith
 
@@ -16,15 +16,15 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T023)
+### Current implementation state (T024)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
-| Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021) | Flash sales/products (T024), inventory pools (T026) and later module tables |
+| Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024) | Inventory pools (T026) and later module tables |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023). See §8 | Flash sales (T024/T025), publish/cancel (T027/T028), public browsing (T029/T030) |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023). See §8 | Flash-sale API (T025), publish/cancel (T027/T028), public browsing (T029/T030) |
 | Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
 `identity` and `catalog` have code; all other modules are still package skeletons.
@@ -423,7 +423,8 @@ All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles 
 ## 8. Catalog: events and ticket categories (T021)
 
 T021 added the catalogue's persistence foundation (tables, entities, repositories; this section); T022 added the
-organiser event draft API on top of it (§8.1), and T023 ticket-category management (§8.2).
+organiser event draft API on top of it (§8.1), and T023 ticket-category management (§8.2). T024 added flash sales and
+sale products with the same conventions (§8.3).
 
 ```mermaid
 erDiagram
@@ -603,6 +604,72 @@ mutation fails with `409` and nothing changes.
 Tests: `OrganiserTicketCategoryControllerTest` (slice), `OrganiserTicketCategoryServiceTest`,
 `UniqueConstraintViolationsTest`, `TicketCategoryTest`, and against MySQL `OrganiserTicketCategoryApiIT` and
 `TicketCategoryConcurrencyIT`.
+
+### 8.3 Flash sales and sale products (T024)
+
+T024 added the persistence for flash sales, the second kind of sale in `catalog` (Q-05: owned by organisers, like
+events). Migration `V4__create_flash_sales_and_sale_products.sql` creates only these two tables, with the same
+conventions as V3; the organiser API follows in T025 and publish/cancel in T028.
+
+```mermaid
+erDiagram
+    users ||--o{ flash_sales : "organiser_id (FK, no cascade)"
+    flash_sales ||--o{ sale_products : "flash_sale_id (FK, no cascade)"
+    flash_sales {
+        BIGINT id PK
+        BIGINT organiser_id FK
+        VARCHAR200 title
+        TEXT description "NULL"
+        DATETIME6 sale_starts_at
+        DATETIME6 sale_ends_at "CHECK > sale_starts_at"
+        VARCHAR20 status "DRAFT | PUBLISHED | CANCELLED"
+    }
+    sale_products {
+        BIGINT id PK
+        BIGINT flash_sale_id FK
+        VARCHAR100 name "not unique"
+        TEXT description "NULL"
+        DECIMAL12_2 price "CHECK >= 0"
+        INT sellable_quantity "CHECK > 0"
+        INT per_user_limit "CHECK > 0"
+    }
+```
+
+(Both tables also have `created_at`/`updated_at` `DATETIME(6)` UTC with `CHECK (updated_at >= created_at)`.)
+
+| Rule | Entity | MySQL |
+|---|---|---|
+| Sale ends strictly after it starts (FR-09) | `FlashSale`, microsecond precision; `BusinessException` `INVALID_SALE_CONFIGURATION` with the same detail as events (`CatalogRules.requireSaleWindow`, shared with `Event`) | `ck_flash_sales_sale_window` |
+| Status is one of the enum names | `FlashSaleStatus`; new flash sales are always `DRAFT` | `ck_flash_sales_status` (binary-exact, see below) |
+| Title non-blank (≤ 200); description absent or non-blank (≤ 5000) | `FlashSale` | `ck_flash_sales_title_not_blank`, `ck_flash_sales_description_valid` |
+| Organiser exists | positive `organiserId` (id only, D-03) | `fk_flash_sales_organiser` |
+| Product belongs to an existing flash sale; created only while it is a draft | `SaleProduct` (lazy `@ManyToOne`; `FlashSale.requireDraft()` → `409`) | `fk_sale_products_flash_sale` |
+| Price ≥ 0, at most 2 meaningful decimal places, fits `DECIMAL(12,2)` | `SaleProduct` (rejects, never rounds; `CatalogRules.requirePrice`, shared with `TicketCategory`) | `ck_sale_products_price_non_negative`; overflow error 1264 |
+| Sellable quantity > 0, per-user limit > 0 | `SaleProduct` | `ck_sale_products_quantity_positive`, `ck_sale_products_limit_positive` |
+| Name non-blank (≤ 100), no surrounding spaces; description absent or non-blank (≤ 5000) | `SaleProduct` strips the name | `ck_sale_products_name_not_blank`, `ck_sale_products_name_trimmed`, `ck_sale_products_description_valid` |
+
+Design decisions:
+
+- **Same model as events.** Ownership by id (`FlashSaleRepository.findByIdAndOrganiserId`, so another organiser's
+  flash sale looks missing), the owner-scoped row lock `findByIdAndOrganiserIdForUpdate` for T025's edits and product
+  mutations and T028's lifecycle changes, deterministic paging (`findByOrganiserIdOrderByIdAsc`), unidirectional lazy
+  product → flash sale association (`SaleProductRepository.findByFlashSaleIdOrderByIdAsc`, `findByIdAndFlashSaleId`).
+  A flash sale has no venue or event start: its sale window is its whole schedule.
+- **Product names are not unique** within a flash sale. The SRS lists only "product details" and asks for unique
+  constraints "where appropriate"; products may share a name and differ by description (variants), and are identified
+  by id. The column still uses `utf8mb4_0900_as_ci` like ticket-category names, so a unique key could be added later
+  by a new migration without changing the column. Ticket categories keep their unique name per event (T021).
+- **Binary-exact status CHECK.** `ascii_bin` is a PAD SPACE collation: a plain `status IN ('DRAFT', ...)` also accepts
+  `'DRAFT '`, which Hibernate could not map back to the enum. `ck_flash_sales_status` therefore compares
+  `CAST(status AS BINARY)`. V3's `ck_events_status` has the same gap; it is applied and left unchanged (only the
+  application writes status values).
+- **No mutators yet** besides the draft guard: editing (T025) and publish/cancel (T028) arrive with their rules. The
+  sellable quantity is draft configuration, not stock; inventory pools are created on publish (T026/T028).
+
+Tests: `FlashSaleTest`, `SaleProductTest` (entity rules), `FlashSaleRepositoryIT`, `SaleProductRepositoryIT` (every
+constraint with plain SQL that bypasses Java, FK failures, the row lock, coexistence with events/categories),
+`CatalogSchemaIT` (Flyway V1–V4, Hibernate validation of all four entities, keys, indexes, CHECKs, column definitions
+identical to the matching event/category columns) and `CatalogMigrationScriptTest` (V4 only creates its two tables).
 
 ## 9. HTTP request flow
 
