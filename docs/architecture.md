@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T020).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T021).
 
 ## 1. Style: modular monolith
 
@@ -16,17 +16,18 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T020)
+### Current implementation state (T021)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
-| Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
+| Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021) | Flash sales/products (T024), inventory pools (T026) and later module tables |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021). Persistence only, see §8 | `application` and `api`: organiser event/category APIs (T022/T023), flash sales (T024/T025), publish/cancel (T027/T028), public browsing (T029/T030) |
 | Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
-`identity` is the only module with code; all other modules are still package skeletons.
+`identity` and `catalog` (persistence only) have code; all other modules are still package skeletons.
 
 ## 2. Modules
 
@@ -90,6 +91,13 @@ Every module may use `shared`.
 
 - Using another module's repositories, entities, `domain` or `infrastructure` classes, or its tables (including
   joins in SQL).
+
+**Clarification (T021): foreign keys across modules.** A table may declare a database **foreign key** to another
+module's table (e.g. `events.organiser_id` → `users.id`), because referential integrity is a database guarantee that
+costs the owning module nothing. The referencing module's code still treats the value as a plain id: its entity maps
+a `Long`, never a JPA association to the other module's entity, and it never queries or joins that table. Anything
+more than "this id exists" (e.g. "this user is an organiser") is asked through the other module's `application`
+service or taken from the authenticated token. Foreign keys across modules use no cascading actions.
 - `shared` depending on any business module.
 - Circular dependencies between modules.
 - Business rules (reservation, inventory, pricing, authorisation) in the Next.js frontend. It only does thin
@@ -130,7 +138,7 @@ business rules.
 | Component | Class | Purpose |
 |---|---|---|
 | Clock | `shared.config.SharedKernelConfiguration#clock` | The application's single source of "now": `Clock.systemUTC()`. Code injects `Clock` and calls `Instant.now(clock)`, never `Instant.now()` or `new` clocks, so time is UTC (D-11) and tests can use `Clock.fixed(...)`. |
-| Configuration root | `shared.config.TixrushProperties` | Immutable record bound from `tixrush.*`. Holds only cross-cutting settings (none yet). Module settings live in records inside their module under `tixrush.<module>.*` (D-25). |
+| Configuration root | `shared.config.TixrushProperties` | Immutable record bound from `tixrush.*`. Holds only cross-cutting settings: `currency` (`tixrush.currency`, a `java.util.Currency`, default `LKR`; T021, D-10). Module settings live in records inside their module under `tixrush.<module>.*` (D-25). |
 | Datasource password check | `shared.config.DatasourceCredentialsCheck` (T004) | Fails startup with a clear message when `DB_PASSWORD` / `TEST_DB_PASSWORD` is missing, instead of a misleading MySQL "Access denied". |
 | Error codes | `shared.error.ErrorCode` (T010) | Public, stable machine-readable codes, each with exactly one HTTP status (plan §5.1). |
 | Business exceptions | `shared.error.BusinessException`, `NotFoundException`, `ConflictException` (T010) | Thrown by modules' application/domain code for expected failures; carry an `ErrorCode` and a safe client message. Modules never build HTTP error responses themselves. |
@@ -411,7 +419,85 @@ All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles 
 **Effect on authentication.** A suspended user cannot log in (`403 ACCOUNT_SUSPENDED`, T016) until reactivated. Neither role changes nor suspensions revoke tokens that were already issued: they stay valid until they expire (60 minutes by default, D-06; no revocation in v1). A suspended user's existing token therefore keeps working (e.g. `/users/me` shows
 `status: SUSPENDED`) until expiry; short TTL is the mitigation.
 
-## 8. HTTP request flow
+## 8. Catalog: events and ticket categories (T021)
+
+T021 adds the catalogue's **persistence foundation only**: tables, entities and repositories. There is no catalog
+`application` or `api` code yet; organisers get endpoints in T022 (events) and T023 (categories).
+
+```mermaid
+erDiagram
+    users ||--o{ events : "organiser_id (FK, no cascade)"
+    events ||--o{ ticket_categories : "event_id (FK, no cascade)"
+    events {
+        BIGINT id PK
+        BIGINT organiser_id FK
+        VARCHAR200 title
+        TEXT description "NULL"
+        VARCHAR200 venue
+        DATETIME6 event_starts_at
+        DATETIME6 sale_starts_at
+        DATETIME6 sale_ends_at "CHECK > sale_starts_at"
+        VARCHAR20 status "DRAFT | PUBLISHED | CANCELLED"
+    }
+    ticket_categories {
+        BIGINT id PK
+        BIGINT event_id FK
+        VARCHAR100 name "UNIQUE per event, case-insensitive"
+        DECIMAL12_2 price "CHECK >= 0"
+        INT sellable_quantity "CHECK > 0"
+        INT per_user_limit "CHECK > 0"
+    }
+```
+
+(Both tables also have `created_at`/`updated_at` `DATETIME(6)` UTC with `CHECK (updated_at >= created_at)`.)
+
+**Migration** `V3__create_events_and_ticket_categories.sql` creates only these two tables; earlier migrations and the
+`users` data are untouched. Every rule is enforced twice: by the entity (fast, clear `IllegalArgumentException` for
+programming/validation errors) and by MySQL (`CHECK`, `UNIQUE`, `FOREIGN KEY`; the final authority, also for writes
+that bypass Java).
+
+| Rule | Entity | MySQL |
+|---|---|---|
+| Sale ends strictly after it starts (FR-09) | `Event` constructor, compared at microsecond (stored) precision | `ck_events_sale_window` |
+| Status is one of the enum names | `EventStatus`; new events are always `DRAFT` | `ck_events_status` (`ascii_bin`) |
+| Title, venue non-blank; description absent or non-blank (≤ 5000) | `Event` constructor | `ck_events_*_not_blank`, `ck_events_description_valid` |
+| Organiser exists | positive `organiserId` | `fk_events_organiser` |
+| Price ≥ 0, at most 2 decimal places, fits `DECIMAL(12,2)` | `TicketCategory` (rejects, never rounds) | `ck_ticket_categories_price_non_negative`; overflow error 1264 |
+| Sellable quantity > 0, per-user limit > 0 | `TicketCategory` | `ck_ticket_categories_quantity_positive`, `ck_ticket_categories_limit_positive` |
+| Name unique within an event | — (only the database can guarantee it, also under concurrency) | `uk_ticket_categories_event_name` (`utf8mb4_0900_as_ci`) |
+| Name non-blank, no surrounding spaces | `TicketCategory` strips the name | `ck_ticket_categories_name_not_blank`, `ck_ticket_categories_name_trimmed` |
+
+Design decisions:
+
+- **Organiser by id (D-03).** `Event.organiserId` is a `Long`; the database foreign key guarantees the user exists
+  (see §4, "foreign keys across modules"). Whether the user is an organiser, and whether they own the event, is checked
+  by the T022 application service from the authenticated token; `EventRepository.findByIdAndOrganiserId` puts
+  ownership into the query so another organiser's event looks exactly like a missing one (404).
+- **Category → event** is a lazy `@ManyToOne` inside the module (unidirectional; `Event` has no collection, so loading
+  an event never loads categories implicitly). `TicketCategoryRepository.findByEventIdOrderByIdAsc` lists them.
+- **Category names** are compared case-insensitively but accent-sensitively (`utf8mb4_0900_as_ci`): "VIP" and "vip"
+  collide, "Cafe" and "Café" do not. The entity strips surrounding whitespace and a CHECK forbids stored padding, so
+  `" VIP "` cannot bypass the unique key (0900 collations are `NO PAD`). The same name may be used by different events.
+- **Money.** `price` is `DECIMAL(12,2)` / `BigDecimal`, kept at scale 2 in memory so it equals the stored value. MySQL
+  *rounds* a value with extra decimals (a note, not an error), so the entity rejects such values instead: money is
+  never rounded silently. The currency is not a column: the whole platform uses one configured currency,
+  `tixrush.currency` (default `LKR`, Q-02/D-10, `shared.config.TixrushProperties`). An unknown code, or a currency
+  whose minor unit has more than two decimal places, fails startup. Changing it never converts stored amounts.
+- **Sellable quantity is not stock.** It is the quantity the organiser configures while the event is a draft. Stock
+  (available/held/sold) lives in the `inventory` module's pools, created from these quantities when the event is
+  published (T026/T027); catalog never changes stock afterwards.
+- **No mutators yet.** The entities have constructors and getters only. Editing (T022/T023) and the publish/cancel
+  transitions (T027, conditional `WHERE status = ...` updates) are added with their rules.
+- **Exceptions.** Duplicate names and foreign-key failures surface as `DataIntegrityViolationException` (MySQL 1062,
+  1452/1451); CHECK violations (3819) do not (see §3). T021 adds no exception mapping; T022/T023 map exactly the
+  `uk_ticket_categories_event_name` violation to `409`, not every integrity failure.
+
+Tests: `EventTest`, `TicketCategoryTest` (entity rules), `EventRepositoryIT`, `TicketCategoryRepositoryIT` (every
+constraint with plain SQL that bypasses Java, plus concurrent duplicate-name inserts), `CatalogSchemaIT` (Flyway
+history, Hibernate validation, keys, indexes, CHECKs, collations, currency) against `tixrush_test_db`, and
+`CatalogMigrationScriptTest` (V3 only creates the two tables).
+
+## 9. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
 yet. Only Actuator's `/actuator/health` (public) and `/actuator/info` (authentication required) exist today.

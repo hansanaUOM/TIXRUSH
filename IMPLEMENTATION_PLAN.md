@@ -99,7 +99,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | D-07 | Frontend session: **Backend-for-Frontend cookie pattern** — Next.js Route Handlers perform login/logout and store the JWT in an `HttpOnly`, `SameSite=Lax` cookie; Server Components call the backend with the bearer token; Client Components call backend endpoints through a thin Next.js proxy route that only attaches the token. No business logic in Next.js. | Proposed (confirm in T064) | Keeps tokens out of JS (XSS), avoids CORS for browser calls. Alternative: token in memory + CORS. |
 | D-08 | Schema managed only by Flyway (`backend/src/main/resources/db/migration`), `ddl-auto=validate` once Flyway exists. | Accepted | SRS §7.1. |
 | D-09 | Primary keys `BIGINT AUTO_INCREMENT`. Object access is protected by ownership checks, not ID obscurity. Ticket references are random, unguessable strings (≥128 bits). | Accepted | Simplicity; IDOR handled by authorisation (T085). |
-| D-10 | Money `DECIMAL(12,2)` / `BigDecimal`; single platform currency from config `tixrush.currency` (default to be confirmed — Q-02). Prices are snapshotted onto reservations/orders. | Accepted | SRS §7.1. |
+| D-10 | Money `DECIMAL(12,2)` / `BigDecimal`; single platform currency from config `tixrush.currency` (**default `LKR`**, Q-02 resolved in T021; ISO 4217 code in the cross-cutting `shared.config.TixrushProperties`; no currency column on amounts; startup fails for unknown codes or currencies with more than 2 decimal places). Prices are snapshotted onto reservations/orders. | Accepted | SRS §7.1. |
 | D-11 | Time: UTC everywhere (`DATETIME(6)`, `Instant`, `hibernate.jdbc.time_zone=UTC`), injected `Clock` bean for testability. | Accepted | SRS §2.4. |
 | D-12 | **Inventory pool** table owned by `inventory`, one pool per ticket category / sale product, created when the event/flash sale is **published**. Columns `total_quantity`, `available_quantity`, `held_quantity`, `sold_quantity` with CHECK constraints (`>= 0` and `available + held + sold = total`). | Accepted | DB-enforced version of the SRS §4.1 invariant. Quantities are editable only while DRAFT. |
 | D-13 | Allocation = single conditional `UPDATE` (`available -= q, held += q WHERE id = ? AND status = 'ACTIVE' AND available >= q`), affected-rows check, inside a short transaction that also inserts the reservation. Confirm/release are also conditional updates. No pessimistic table locks, no Redis locks. | Accepted | SRS §4.3. |
@@ -125,8 +125,8 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | Module | Table | Key columns / constraints | Task |
 |---|---|---|---|
 | identity | `users` | `email` VARCHAR(254) `utf8mb4_0900_as_ci` UNIQUE (`uk_users_email`, case-insensitive in MySQL) + CHECK stored lower-case/trimmed, `password_hash` VARCHAR(255), `display_name` VARCHAR(100), `role` (CUSTOMER/ORGANISER/ADMIN) and `status` (ACTIVE/SUSPENDED) `ascii_bin` with CHECKs, `created_at`/`updated_at` DATETIME(6) UTC (implemented, V2) | T013 |
-| catalog | `events` | `organiser_id` FK users, `title`, `description`, `venue`, `event_starts_at`, `sale_starts_at`, `sale_ends_at`, `status` (DRAFT/PUBLISHED/CANCELLED), CHECK `sale_ends_at > sale_starts_at` | T021 |
-| catalog | `ticket_categories` | `event_id` FK, `name`, `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` > 0, `per_user_limit` > 0, UNIQUE(event_id, name) | T021 |
+| catalog | `events` | `organiser_id` BIGINT FK users (`fk_events_organiser`, no cascade; INDEX `idx_events_organiser_id`; entity maps only the id, D-03), `title` VARCHAR(200) and `venue` VARCHAR(200) non-blank, `description` TEXT NULL (non-blank, ≤ 5000 chars when present), `event_starts_at`/`sale_starts_at`/`sale_ends_at`/`created_at`/`updated_at` DATETIME(6) UTC, `status` (DRAFT/PUBLISHED/CANCELLED) `ascii_bin` + CHECK, CHECK `sale_ends_at > sale_starts_at` (`ck_events_sale_window`), CHECK `updated_at >= created_at` (implemented, V3) | T021 |
+| catalog | `ticket_categories` | `event_id` FK events (`fk_ticket_categories_event`, no cascade), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, UNIQUE(event_id, name) (`uk_ticket_categories_event_name`: case-insensitive, accent-sensitive; also the event lookup/FK index), `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V3) | T021 |
 | catalog | `flash_sales` | `organiser_id` FK, `title`, `description`, `sale_starts_at`, `sale_ends_at`, `status` | T024 |
 | catalog | `sale_products` | `flash_sale_id` FK, `name`, `description`, `price`, `sellable_quantity`, `per_user_limit` | T024 |
 | inventory | `inventory_pools` | `source_type` (TICKET_CATEGORY/SALE_PRODUCT), `source_id`, UNIQUE(source_type, source_id), `total/available/held/sold_quantity`, `status` (ACTIVE/CLOSED), CHECKs per D-12 | T026 |
@@ -270,7 +270,7 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 | ID | Question | Recommendation | Resolve by |
 |---|---|---|---|
 | Q-01 | Confirm the BFF cookie session (D-07) vs token-in-memory with CORS. | BFF cookie. | T064 |
-| Q-02 | Platform currency (single currency). | `LKR` unless you prefer `USD`; stored as config, displayed with `Intl.NumberFormat`. | T021 |
+| Q-02 | Platform currency (single currency). | **Resolved (T021):** `LKR`, configured as `tixrush.currency` (default `LKR`, D-10); displayed with `Intl.NumberFormat` (frontend tasks). | T021 |
 | Q-03 | Default hold duration, payment timeout, max payment attempts, max quantity per request. | 10 min, 2 min, 3, 10. | T035 / T046 |
 | Q-04 | Can organisers self-register, or are they created/promoted by an admin? | **Resolved (T018):** an admin promotes an existing customer account (`PATCH /api/v1/admin/users/{id}/role`); no organiser self-registration. | T018 |
 | Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | Yes — organisers own both events and flash sales. | T024 |
@@ -333,7 +333,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T018 | Admin bootstrap and organiser provisioning | Must | COMPLETED |
 | T019 | Admin user management API | Must | COMPLETED |
 | T020 | OpenAPI / Swagger UI | Should | COMPLETED |
-| T021 | Events and ticket categories schema | Must | NOT STARTED |
+| T021 | Events and ticket categories schema | Must | COMPLETED |
 | T022 | Organiser event draft API | Must | NOT STARTED |
 | T023 | Ticket category management API | Must | NOT STARTED |
 | T024 | Flash sales and sale products schema | Must | NOT STARTED |
@@ -1338,7 +1338,7 @@ exist at the time). The global definition of done (§7) applies to every task in
 ### P3 — Events, ticket categories and flash-sale catalogue
 
 #### T021 — Events and ticket categories schema
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T013
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T013
 - **Objective:** Persist events and categories (FR-05/06/07).
 - **Scope:** `V3__create_events_and_ticket_categories.sql` (§4.1 with CHECK constraints for non-negative price,
   positive quantity/limit, sale end > start); entities/repositories in `catalog`; resolve Q-02 (currency).
@@ -1347,6 +1347,48 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Automated verification:** Repository ITs for each constraint.
 - **Manual verification:** Not applicable — verified through MySQL integration tests.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Migration** `V3__create_events_and_ticket_categories.sql` (creates only the two tables; columns in the §4.1
+    rows). Constraints: `fk_events_organiser` → `users(id)`, `fk_ticket_categories_event` → `events(id)` (no cascades:
+    deleting a user with events or an event with categories is rejected, MySQL 1451);
+    `uk_ticket_categories_event_name` (event_id, name); CHECKs `ck_events_title_not_blank`,
+    `ck_events_description_valid`, `ck_events_venue_not_blank`, `ck_events_sale_window`, `ck_events_status`,
+    `ck_events_updated_not_before_created`, `ck_ticket_categories_name_not_blank`, `ck_ticket_categories_name_trimmed`,
+    `ck_ticket_categories_price_non_negative`, `ck_ticket_categories_quantity_positive`,
+    `ck_ticket_categories_limit_positive`, `ck_ticket_categories_updated_not_before_created`. Index
+    `idx_events_organiser_id`; the unique key's leftmost column serves "categories of an event". No inventory pools
+    (T026).
+  - **Organiser reference (decided with the user; D-03 kept):** `Event` stores `Long organiserId`, not a JPA
+    association to identity's `User` entity; the database FK guarantees the user exists. `docs/architecture.md` §4 now
+    states that a database foreign key to another module's table is allowed for referential integrity, while code never
+    maps, queries or joins that table. The ORGANISER-role and ownership checks belong to T022.
+  - **Domain** (`catalog.domain`): `EventStatus` (DRAFT/PUBLISHED/CANCELLED); `Event` (constructor creates DRAFT;
+    validates organiser id > 0, non-blank title/venue within column lengths, optional non-blank description ≤ 5000,
+    sale end strictly after start at microsecond precision; times truncated to micros; no setters or mutators yet);
+    `TicketCategory` (`@ManyToOne(LAZY)` to `Event`; name stripped, non-blank, ≤ 100; price non-negative, ≤ 2 decimal
+    places (**rejected, not rounded**: MySQL silently rounds extra decimals), ≤ 9999999999.99, kept at scale 2;
+    quantity and limit > 0); package-private `CatalogRules` helpers. Edit/publish/cancel operations are left to
+    T022/T023/T027. Schedule rules beyond the sale window (event start vs sale start, window in the future) are T022/T027
+    application checks.
+  - **Repositories** (`catalog.infrastructure`): `EventRepository.findByIdAndOrganiserId` (ownership in the query, for
+    T022's 404) and `findByOrganiserIdOrderByIdAsc(Pageable)`; `TicketCategoryRepository.findByEventIdOrderByIdAsc`.
+  - **Q-02 / currency:** `shared.config.TixrushProperties(Currency currency)` bound from `tixrush.currency`
+    (`application.properties` sets `LKR`; the record also defaults to `LKR`); unknown codes and currencies with more
+    than 2 (or undefined) decimal places fail startup. No environment variable added.
+  - **Exception translation observed:** duplicate name → `DataIntegrityViolationException` (1062); FK failures →
+    `DataIntegrityViolationException` (1452/1451); price overflow → `DataIntegrityViolationException` (1264); CHECK
+    violations through `JdbcTemplate` → not a `DataIntegrityViolationException` (as recorded in T013), so tests assert
+    the MySQL error code and constraint name. No exception handling was added to production code (T022/T023 decide
+    how to map a duplicate name to 409, matching the constraint name).
+  - **Tests:** unit `EventTest` (6), `TicketCategoryTest` (8), `TixrushPropertiesTest` (6), `CatalogMigrationScriptTest`
+    (1: V3 holds only the two `CREATE TABLE` statements, no ALTER/DROP/DELETE/UPDATE/INSERT/cascade); MySQL ITs
+    `EventRepositoryIT` (11), `TicketCategoryRepositoryIT` (16, incl. 8 concurrent inserts of the same name → exactly
+    one row), `CatalogSchemaIT` (6: Flyway history V1–V3, `ddl-auto=validate` with both entities in the metamodel,
+    keys/indexes/FKs, all 12 CHECKs enforced, column types/collations, currency LKR). New test helper
+    `testsupport.MySqlErrors`.
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 459 tests, Failsafe 129 tests, 0 failures, errors
+    or skipped; Flyway migrated `tixrush_test_db` from version 2 to 3. The developer database `tixrush_db` was not
+    used; it is migrated to V3 (two new empty tables, users untouched) the next time the user starts the backend.
 
 #### T022 — Organiser event draft API
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T017, T021
@@ -2233,3 +2275,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T018 COMPLETED: optional first-admin bootstrap from `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` (no-op if an admin exists; partial/invalid/colliding settings fail startup), `PATCH /api/v1/admin/users/{id}/role` (CUSTOMER ↔ ORGANISER only; no self-change; other admins not changeable). Q-04 resolved. §5.2 row detailed. Policy decision: `ADMIN` is never assignable or removable through the API. No migration. |
 | 2026-12-20 | T019 COMPLETED: `GET /api/v1/admin/users` (database pagination/search/role filter, `PageResponse` introduced, §5.1 pagination convention), `POST /api/v1/admin/users/{id}/suspend|reactivate` (idempotent; no self-change; other admins not suspendable). Row lock added to role changes (T018) and status changes against lost updates. CLAUDE.md: manual-verification classification (ESSENTIAL/OPTIONAL/NOT APPLICABLE), Claude-performed verification, graphical tools preferred. No migration. |
 | 2026-12-21 | T020 COMPLETED: springdoc-openapi 3.3.0 (verified compatible with Spring Boot 4.2.x: official matrix, release notes, parent POM 4.2.0); Swagger UI and `/v3/api-docs` off by default, enabled only by the new local profile `api-docs`, which also permits only those GET paths; HTTP bearer JWT scheme. P2 (identity) complete. No env var, no migration, Spring Boot unchanged. |
+| 2026-12-21 | T021 COMPLETED: `V3__create_events_and_ticket_categories.sql`, `Event`/`EventStatus`/`TicketCategory`, `EventRepository`/`TicketCategoryRepository`; §4.1 rows refined. **Q-02 resolved: `LKR`** via `tixrush.currency` (D-10 updated; first component of `TixrushProperties`). `Event` references its organiser by id (D-03 kept, chosen with the user; `docs/architecture.md` §4 clarifies that database foreign keys to another module's table are allowed; same one-line convention added to CLAUDE.md). No env var, no dependency change. |

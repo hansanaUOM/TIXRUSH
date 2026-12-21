@@ -91,6 +91,8 @@ responsibility**).
 - Backend modules are packages under `com.tixrush.tixrush_backend`: `shared`, `identity`, `catalog`, `inventory`,
   `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. Each module owns its tables.
   Other modules call a module through its public service/API classes, not its repositories or entities.
+  A table may have a database foreign key to another module's table (e.g. `events.organiser_id` → `users.id`), but
+  the entity maps it as a plain id (`Long`), never a JPA association to the other module's entity (T021).
   Inside a module: `api` (controllers + DTOs), `application` (services, transactions), `domain` (entities, enums,
   rules), `infrastructure` (repositories, external adapters) — only create sub-packages that are needed.
 - REST API under `/api/v1`, JSON, DTOs only (never expose JPA entities), errors as RFC 9457 `ProblemDetail` with a

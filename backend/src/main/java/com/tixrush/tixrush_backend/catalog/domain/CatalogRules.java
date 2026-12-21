@@ -1,0 +1,43 @@
+package com.tixrush.tixrush_backend.catalog.domain;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
+/**
+ * Argument checks shared by the catalog entities. Violations are programming or validation errors that the API layer
+ * (T022/T023) must prevent with its own input validation, so they are reported as {@link IllegalArgumentException}.
+ */
+final class CatalogRules {
+
+    private CatalogRules() {
+    }
+
+    /** Truncates to microseconds, the precision of the {@code DATETIME(6)} columns, so memory equals storage. */
+    static Instant toStoredPrecision(Instant instant) {
+        return instant.truncatedTo(ChronoUnit.MICROS);
+    }
+
+    static <T> T requireNonNull(T value, String name) {
+        if (value == null) {
+            throw new IllegalArgumentException(name + " must not be null");
+        }
+        return value;
+    }
+
+    static String requireText(String value, String name, int maxLength) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+        if (value.length() > maxLength) {
+            throw new IllegalArgumentException(name + " must not be longer than " + maxLength + " characters");
+        }
+        return value;
+    }
+
+    static int requirePositive(int value, String name) {
+        if (value <= 0) {
+            throw new IllegalArgumentException(name + " must be positive");
+        }
+        return value;
+    }
+}

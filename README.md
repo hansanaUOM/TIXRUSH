@@ -234,6 +234,12 @@ Backend variables:
 
 The backend listens on port `8080`.
 
+**Platform currency.** TixRush sells in one currency, **Sri Lankan rupees (`LKR`)**. It is the non-secret property
+`tixrush.currency` in `backend/src/main/resources/application.properties` (an ISO 4217 code; default `LKR`), not an
+environment variable. Prices are stored as `DECIMAL(12,2)` without a currency column, so choose the currency before
+real data exists: changing it never converts stored amounts. An unknown code or a currency with more than two decimal
+places stops startup.
+
 **Request tracing.** Every backend response carries an `X-Correlation-Id` header. A client may send its own ID
 (letters, digits, `.`, `_`, `-`, at most 64 characters, for example `demo-123`); anything else is replaced with a
 generated UUID. Error responses repeat the same ID in their `correlationId` field, and every log line written while
@@ -313,11 +319,15 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
   edited migrations with a checksum validation error.
 - **Hibernate only validates** (`spring.jpa.hibernate.ddl-auto=validate`). It checks that entities match the
   Flyway-created tables and never creates or alters anything.
-- **Current state:** two migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
+- **Current state:** three migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
   `V2__create_users.sql` (T013) creates the `users` table: email unique **case-insensitively** in MySQL itself
   (explicit `utf8mb4_0900_as_ci` collation on the column, plus a CHECK that the stored email is lower-case and
-  trimmed), CHECK constraints for role and status, and UTC `DATETIME(6)` timestamps. Further tables arrive with later
-  tasks.
+  trimmed), CHECK constraints for role and status, and UTC `DATETIME(6)` timestamps.
+  `V3__create_events_and_ticket_categories.sql` (T021) creates `events` (organiser foreign key to `users`, status
+  `DRAFT`/`PUBLISHED`/`CANCELLED`, CHECK that the sale ends after it starts) and `ticket_categories` (foreign key to
+  `events`, `DECIMAL(12,2)` price with CHECK `>= 0`, CHECKs for positive sellable quantity and per-user limit, category
+  name unique per event, case-insensitively). It only adds tables; existing users are untouched. Further tables arrive
+  with later tasks (inventory pools are created by T026).
 - Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
 
 ### Checking the migration history
@@ -395,8 +405,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (438 tests at T020), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (438 unit + 96 integration tests at T020) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (459 tests at T021), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (459 unit + 129 integration tests at T021) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -483,8 +493,8 @@ revocation in v1.
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI for local development (T020) done. Phase complete |
-| P3 | Events, ticket categories, flash sales, inventory pools | Not started |
+| P2 | Authentication and authorisation | Done: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI for local development (T020) done. Phase complete |
+| P3 | Events, ticket categories, flash sales, inventory pools | In progress: events and ticket categories persistence (T021: tables with database constraints, entities, repositories; platform currency `LKR`) done. No catalogue endpoints yet (organiser event API is T022) |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
 | P6 | Simulated payments, orders, tickets, failure scenarios | Not started |
