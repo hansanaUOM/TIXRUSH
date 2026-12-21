@@ -18,6 +18,8 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 
+import com.tixrush.tixrush_backend.shared.error.ConflictException;
+
 /**
  * A ticket category of an {@link Event}, with its own price, sellable quantity and per-customer limit (FR-06/FR-07;
  * table {@code ticket_categories}, Flyway {@code V3__create_events_and_ticket_categories.sql}).
@@ -35,7 +37,11 @@ import jakarta.persistence.Table;
  *
  * <p>The sellable quantity is the quantity the organiser configures for a draft. It is not stock: on publish the
  * inventory module creates an inventory pool from it (T026/T027) and from then on owns available/held/sold counts.
- * Editing (T023) and lifecycle-dependent rules are added by later tasks; until then the entity has no mutators.
+ *
+ * <p><b>Draft-only (T023):</b> a category can be created ({@link #TicketCategory constructor}) or changed
+ * ({@link #update}) only while its event is {@link EventStatus#DRAFT} ({@link Event#requireDraft()}, 409
+ * {@code INVALID_STATE_TRANSITION}); removal is guarded the same way by the application service. Callers acting on a
+ * persisted event hold the event's row lock for the whole transaction, so the status cannot change before commit.
  */
 @Entity
 @Table(name = "ticket_categories")
@@ -93,17 +99,49 @@ public class TicketCategory {
      * @param sellableQuantity positive number of tickets the organiser wants to sell
      * @param perUserLimit     positive maximum quantity one customer may hold or buy in this category
      * @param now              current time from the injected UTC {@code Clock}
-     * @throws IllegalArgumentException if any rule above is violated
+     * @throws ConflictException        {@code INVALID_STATE_TRANSITION} if the event is not a draft
+     * @throws IllegalArgumentException if any other rule above is violated
      */
     public TicketCategory(Event event, String name, BigDecimal price, int sellableQuantity, int perUserLimit,
             Instant now) {
-        this.event = requireNonNull(event, "event");
-        this.name = requireText(name == null ? null : name.strip(), "name", NAME_MAX_LENGTH);
+        requireNonNull(event, "event").requireDraft();
+        this.event = event;
+        this.name = requireValidName(name);
         this.price = requireValidPrice(price);
         this.sellableQuantity = requirePositive(sellableQuantity, "sellableQuantity");
         this.perUserLimit = requirePositive(perUserLimit, "perUserLimit");
         this.createdAt = toStoredPrecision(requireNonNull(now, "now"));
         this.updatedAt = this.createdAt;
+    }
+
+    /**
+     * Replaces all editable values (PUT semantics, T023), with the constructor's rules. The event never changes.
+     * Everything is validated before any field changes, so a rejected update leaves the category untouched. A new name
+     * that another category of the same event already uses is rejected by the database when the change is flushed.
+     *
+     * @param now current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @throws ConflictException        {@code INVALID_STATE_TRANSITION} if the event is not a draft
+     * @throws IllegalArgumentException if any other rule is violated
+     */
+    public void update(String name, BigDecimal price, int sellableQuantity, int perUserLimit, Instant now) {
+        event.requireDraft();
+        String newName = requireValidName(name);
+        BigDecimal newPrice = requireValidPrice(price);
+        requirePositive(sellableQuantity, "sellableQuantity");
+        requirePositive(perUserLimit, "perUserLimit");
+        Instant updated = toStoredPrecision(requireNonNull(now, "now"));
+        if (updated.isBefore(createdAt)) {
+            throw new IllegalArgumentException("now must not be before createdAt");
+        }
+        this.name = newName;
+        this.price = newPrice;
+        this.sellableQuantity = sellableQuantity;
+        this.perUserLimit = perUserLimit;
+        this.updatedAt = updated;
+    }
+
+    private static String requireValidName(String name) {
+        return requireText(name == null ? null : name.strip(), "name", NAME_MAX_LENGTH);
     }
 
     private static BigDecimal requireValidPrice(BigDecimal price) {

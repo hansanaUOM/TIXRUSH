@@ -33,8 +33,8 @@ import com.tixrush.tixrush_backend.shared.security.CurrentUser;
  *   <li>{@code GET /api/v1/organiser/events?page&size} → {@code 200} {@link PageResponse} of the caller's own events,
  *       oldest first; {@code page} ≥ 0 (default 0), {@code size} 1–{@value PageResponse#MAX_SIZE} (default
  *       {@value PageResponse#DEFAULT_SIZE}).</li>
- *   <li>{@code GET /api/v1/organiser/events/{id}} → {@code 200}; {@code 404 NOT_FOUND} if missing or not the
- *       caller's.</li>
+ *   <li>{@code GET /api/v1/organiser/events/{id}} → {@code 200} {@link OrganiserEventDetailResponse} (with
+ *       {@code ticketCategories}, T023); {@code 404 NOT_FOUND} if missing or not the caller's.</li>
  *   <li>{@code PUT /api/v1/organiser/events/{id}} with {@link EventRequest} → {@code 200} with the updated event;
  *       {@code 404 NOT_FOUND} as above; {@code 409 INVALID_STATE_TRANSITION} if the event is not a draft.</li>
  * </ul>
@@ -71,8 +71,8 @@ public class OrganiserEventController {
     }
 
     @GetMapping("/{id}")
-    public OrganiserEventResponse get(@PathVariable long id) {
-        return OrganiserEventResponse.from(eventService.get(CurrentUser.id(), id));
+    public OrganiserEventDetailResponse get(@PathVariable long id) {
+        return OrganiserEventDetailResponse.from(eventService.get(CurrentUser.id(), id));
     }
 
     @PutMapping(path = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)

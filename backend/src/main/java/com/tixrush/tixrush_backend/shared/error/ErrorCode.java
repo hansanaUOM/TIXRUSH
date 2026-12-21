@@ -31,6 +31,8 @@ public enum ErrorCode {
     /** Well-formed but inconsistent sale data, e.g. a sale ending before it starts (400 since T022; was 422). */
     INVALID_SALE_CONFIGURATION(HttpStatus.BAD_REQUEST),
     INVALID_STATE_TRANSITION(HttpStatus.CONFLICT),
+    /** Another ticket category of the same event already has this name, ignoring case (T023). */
+    DUPLICATE_TICKET_CATEGORY_NAME(HttpStatus.CONFLICT),
     SALE_NOT_OPEN(HttpStatus.CONFLICT),
     SALE_ENDED(HttpStatus.CONFLICT),
     SALE_UNAVAILABLE(HttpStatus.CONFLICT),

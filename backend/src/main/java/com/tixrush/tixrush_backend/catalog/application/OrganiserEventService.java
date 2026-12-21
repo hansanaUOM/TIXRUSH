@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.tixrush.tixrush_backend.catalog.domain.Event;
 import com.tixrush.tixrush_backend.catalog.infrastructure.EventRepository;
+import com.tixrush.tixrush_backend.catalog.infrastructure.TicketCategoryRepository;
 import com.tixrush.tixrush_backend.shared.error.NotFoundException;
 
 /**
@@ -36,10 +37,13 @@ public class OrganiserEventService {
     private static final Logger log = LoggerFactory.getLogger(OrganiserEventService.class);
 
     private final EventRepository eventRepository;
+    private final TicketCategoryRepository categoryRepository;
     private final Clock clock;
 
-    public OrganiserEventService(EventRepository eventRepository, Clock clock) {
+    public OrganiserEventService(EventRepository eventRepository, TicketCategoryRepository categoryRepository,
+            Clock clock) {
         this.eventRepository = eventRepository;
+        this.categoryRepository = categoryRepository;
         this.clock = clock;
     }
 
@@ -64,12 +68,18 @@ public class OrganiserEventService {
                 .map(EventDetails::from);
     }
 
-    /** One of the organiser's own events; {@code 404} if missing or owned by someone else. */
+    /**
+     * One of the organiser's own events with its ticket categories (event detail; categories since T023, oldest
+     * first); {@code 404} if missing or owned by someone else. Two queries in one read-only transaction: the event, then
+     * its categories by event id (no per-category queries).
+     */
     @Transactional(readOnly = true)
-    public EventDetails get(long organiserId, long eventId) {
-        return eventRepository.findByIdAndOrganiserId(eventId, organiserId)
-                .map(EventDetails::from)
+    public EventWithTicketCategories get(long organiserId, long eventId) {
+        Event event = eventRepository.findByIdAndOrganiserId(eventId, organiserId)
                 .orElseThrow(OrganiserEventService::notFound);
+        return new EventWithTicketCategories(EventDetails.from(event),
+                categoryRepository.findByEventIdOrderByIdAsc(eventId).stream().map(TicketCategoryDetails::from)
+                        .toList());
     }
 
     /**

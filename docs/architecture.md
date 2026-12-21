@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T022).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T023).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T022)
+### Current implementation state (T023)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -24,7 +24,7 @@ concrete reason (SRS §6.4–6.5).
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021) | Flash sales/products (T024), inventory pools (T026) and later module tables |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021), `application` (`OrganiserEventService`; T022), `api` (organiser event draft API `/api/v1/organiser/events`; T022). See §8 | Ticket-category API (T023), flash sales (T024/T025), publish/cancel (T027/T028), public browsing (T029/T030) |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023). See §8 | Flash sales (T024/T025), publish/cancel (T027/T028), public browsing (T029/T030) |
 | Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
 `identity` and `catalog` have code; all other modules are still package skeletons.
@@ -144,6 +144,7 @@ business rules.
 | Business exceptions | `shared.error.BusinessException`, `NotFoundException`, `ConflictException` (T010) | Thrown by modules' application/domain code for expected failures; carry an `ErrorCode` and a safe client message. Modules never build HTTP error responses themselves. |
 | Global error handler | `shared.api.GlobalExceptionHandler` (T010) | Converts every exception in Spring MVC handling into `application/problem+json` with `code` (validation: `errors[{field,message}]`); unexpected errors become a generic `INTERNAL_ERROR` and are logged server-side. |
 
+| Unique-key violations | `shared.persistence.UniqueConstraintViolations` (T023) | Recognises a violation of one **named** unique key in a `DataIntegrityViolationException` (Hibernate UNIQUE kind + constraint name, or MySQL 1062 + key name), so a module maps exactly that conflict to a business error and nothing else. |
 | Correlation IDs | `shared.web.CorrelationIdFilter` (T011) | Every request gets an ID: a valid client `X-Correlation-Id` (`[A-Za-z0-9._-]{1,64}`, one header) or a new UUID. It is returned in the `X-Correlation-Id` response header and ProblemDetail `correlationId`, and put in MDC key `correlationId`, so log lines show `[correlationId=...]` (or a JSON field with `LOG_STRUCTURED_FORMAT`). MDC is request-thread scoped; async/scheduled work must propagate it deliberately. |
 
 | Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014), `JwtConfiguration`, `JwtProperties` (T016), `JwtRoleAuthoritiesConverter`, `CurrentUser` (T017) | Stateless filter chain, public-path and role rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`, JWT signing key/encoder/decoder, bearer-token authentication, role authorities and the current user id. See §6. |
@@ -422,7 +423,7 @@ All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles 
 ## 8. Catalog: events and ticket categories (T021)
 
 T021 added the catalogue's persistence foundation (tables, entities, repositories; this section); T022 added the
-organiser event draft API on top of it (§8.1). Ticket-category endpoints follow in T023.
+organiser event draft API on top of it (§8.1), and T023 ticket-category management (§8.2).
 
 ```mermaid
 erDiagram
@@ -488,8 +489,8 @@ Design decisions:
   (available/held/sold) lives in the `inventory` module's pools, created from these quantities when the event is
   published (T026/T027); catalog never changes stock afterwards.
 - **Mutators arrive with their rules.** `Event.updateDraft` (T022) replaces the editable details of a DRAFT event;
-  `TicketCategory` editing comes with T023, and the publish/cancel transitions with T027 (conditional
-  `WHERE status = ...` updates).
+  `TicketCategory.update` (T023) replaces a category's values; both, and category creation, go through
+  `Event.requireDraft()`. The publish/cancel transitions come with T027 (conditional `WHERE status = ...` updates).
 - **Exceptions.** Duplicate names and foreign-key failures surface as `DataIntegrityViolationException` (MySQL 1062,
   1452/1451); CHECK violations (3819) do not (see §3). T021 adds no exception mapping; T022/T023 map exactly the
   `uk_ticket_categories_event_name` violation to `409`, not every integrity failure.
@@ -509,7 +510,7 @@ admins: `403`; no or invalid token: `401`).
 |---|---|
 | `POST /api/v1/organiser/events` | `201`, `Location: /api/v1/organiser/events/{id}`, new event with `status: DRAFT` |
 | `GET /api/v1/organiser/events?page&size` | `200` `PageResponse` of the caller's events, oldest first, paginated by MySQL |
-| `GET /api/v1/organiser/events/{id}` | `200`, or `404` if missing **or another organiser's** |
+| `GET /api/v1/organiser/events/{id}` | `200` with `ticketCategories` (since T023, §8.2), or `404` if missing **or another organiser's** |
 | `PUT /api/v1/organiser/events/{id}` | `200` with the replaced details; `404` as above; `409 INVALID_STATE_TRANSITION` if not DRAFT |
 
 Body of POST and PUT (`EventRequest`): `title`, `description` (optional), `venue`, `eventStartsAt`, `saleStartsAt`,
@@ -545,6 +546,63 @@ edit changes nothing (the entity validates everything before assigning).
 Tests: `OrganiserEventControllerTest` (MVC slice behind the real security chain with signed tokens; mocked service),
 `OrganiserEventServiceTest` (mocked repository, fixed clock), `EventTest`, and `OrganiserEventApiIT` against MySQL with
 real registration, login and tokens.
+
+### 8.2 Ticket category management (T023)
+
+`catalog.api.OrganiserTicketCategoryController` → `catalog.application.OrganiserTicketCategoryService` →
+`Event` / `TicketCategory` / both repositories. Organisers only (same URL rule as §8.1).
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/organiser/events/{eventId}/ticket-categories` | `201` `{id, name, price, sellableQuantity, perUserLimit}` |
+| `PUT /api/v1/organiser/events/{eventId}/ticket-categories/{categoryId}` | `200`, all four values replaced |
+| `DELETE /api/v1/organiser/events/{eventId}/ticket-categories/{categoryId}` | `204` |
+| `GET /api/v1/organiser/events/{id}` (§8.1) | event fields + `ticketCategories`, ascending id, `[]` when none |
+
+Categories have no GET of their own (hence no `Location` header): they are read through the event detail, loaded with
+two queries (event, then `findByEventIdOrderByIdAsc`). The paginated event list does not include categories.
+
+**Validation** (`TicketCategoryRequest`, limits identical to `TicketCategory` and the columns, `400 VALIDATION_FAILED`
+per field): `name` trimmed, required, ≤ 100; `price` bound to `BigDecimal` (never floating point), ≥ 0, at most 10
+integer digits and 2 decimals — extra decimals are rejected, never rounded (`10.500` equals `10.50` exactly and is
+accepted; `10.505` is not); `sellableQuantity` and `perUserLimit` 1–2147483647 (bound as `Long`, so an overflow is a
+field error). Prices are returned as exact JSON numbers with two decimals (`2500.00`). Since T023 the application sets
+`spring.jackson.deserialization.accept-float-as-int=false`: a fractional number for an integer field (`1.5`) is a
+`400 INVALID_REQUEST` instead of being silently truncated by Jackson.
+
+**Ownership and 404s.** The organiser is `CurrentUser.id()`. Creating on a missing or another organiser's event →
+`404` "Event not found." (as §8.1). Updating/deleting → one identical `404` "Ticket category not found." whether the
+event is missing or foreign, or the category is missing or belongs to another event: the category is looked up with
+`findByIdAndEventId` only after the caller's own event was found, so another organiser's category is never touched or
+revealed. Existence is checked before the draft rule, so a `409` never concerns someone else's resource.
+
+**Duplicate names.** The unique key `uk_ticket_categories_event_name` (case-insensitive, accent-sensitive; §8) is the
+only check — there is no "does it exist?" pre-check. The service flushes inside the method and maps exactly that key's
+violation (recognised by `shared.persistence.UniqueConstraintViolations`: Hibernate's UNIQUE kind + constraint name, or
+MySQL 1062 + key name for plain JDBC) to `409 DUPLICATE_TICKET_CATEGORY_NAME`; any other integrity failure is rethrown
+and stays a generic 500. Renaming a category to another case of its own name is allowed.
+
+**Draft-only and parent-event locking.** Every create, update and delete:
+
+1. locks the caller's event row with `EventRepository.findByIdAndOrganiserIdForUpdate` (the same owner-scoped
+   `SELECT ... FOR UPDATE` as the T022 event edit) and holds it until commit;
+2. (update/delete) loads the category within that event;
+3. checks `Event.requireDraft()` → `409 INVALID_STATE_TRANSITION` (called by the `TicketCategory` constructor and
+   `update`, and by the service before a delete);
+4. writes and flushes.
+
+Because the status is checked while the row lock is held, it cannot change before the category change commits. A
+publish or cancel (T027) must change the status on the same row (a conditional update or the same lock), so it either
+waits for the category transaction — and then publishes with the categories as committed — or it commits first, and
+the waiting category transaction then reads `PUBLISHED` and is rejected. Category mutations of one event are serialised
+by the same lock (so, e.g., concurrent duplicate names reach the unique key one after the other).
+`TicketCategoryConcurrencyIT` proves both orders deterministically: it holds the event lock in a "publish" transaction,
+waits until MySQL shows the category mutation's `SELECT ... FOR UPDATE` blocked, then commits the status change; the
+mutation fails with `409` and nothing changes.
+
+Tests: `OrganiserTicketCategoryControllerTest` (slice), `OrganiserTicketCategoryServiceTest`,
+`UniqueConstraintViolationsTest`, `TicketCategoryTest`, and against MySQL `OrganiserTicketCategoryApiIT` and
+`TicketCategoryConcurrencyIT`.
 
 ## 9. HTTP request flow
 

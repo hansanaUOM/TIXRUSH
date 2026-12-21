@@ -23,6 +23,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.tixrush.tixrush_backend.catalog.domain.Event;
 import com.tixrush.tixrush_backend.catalog.domain.EventStatus;
 import com.tixrush.tixrush_backend.catalog.infrastructure.EventRepository;
+import com.tixrush.tixrush_backend.catalog.infrastructure.TicketCategoryRepository;
+import com.tixrush.tixrush_backend.catalog.domain.TicketCategory;
+import java.math.BigDecimal;
 import com.tixrush.tixrush_backend.shared.error.BusinessException;
 import com.tixrush.tixrush_backend.shared.error.ConflictException;
 import com.tixrush.tixrush_backend.shared.error.ErrorCode;
@@ -40,7 +43,8 @@ class OrganiserEventServiceTest {
             SALE_END);
 
     private final EventRepository repository = mock(EventRepository.class);
-    private final OrganiserEventService service = new OrganiserEventService(repository,
+    private final TicketCategoryRepository categoryRepository = mock(TicketCategoryRepository.class);
+    private final OrganiserEventService service = new OrganiserEventService(repository, categoryRepository,
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     private static Event stored(long id, Instant created) {
@@ -93,9 +97,28 @@ class OrganiserEventServiceTest {
         given(repository.findByIdAndOrganiserId(5L, ORGANISER)).willReturn(Optional.of(stored(5L, NOW)));
         given(repository.findByIdAndOrganiserId(6L, ORGANISER)).willReturn(Optional.empty());
 
-        assertThat(service.get(ORGANISER, 5L).title()).isEqualTo("Old");
+        assertThat(service.get(ORGANISER, 5L).event().title()).isEqualTo("Old");
         assertThatThrownBy(() -> service.get(ORGANISER, 6L))
                 .isInstanceOf(NotFoundException.class).hasMessage(OrganiserEventService.EVENT_NOT_FOUND_DETAIL);
+        verify(categoryRepository, never()).findByEventIdOrderByIdAsc(6L);
+    }
+
+    @Test
+    void getIncludesTheEventsCategoriesInRepositoryOrderOrAnEmptyList() {
+        Event event = stored(5L, NOW);
+        TicketCategory general = new TicketCategory(event, "General", new BigDecimal("2500"), 100, 4, NOW);
+        ReflectionTestUtils.setField(general, "id", 11L);
+        TicketCategory vip = new TicketCategory(event, "VIP", new BigDecimal("7500.5"), 20, 2, NOW);
+        ReflectionTestUtils.setField(vip, "id", 12L);
+        given(repository.findByIdAndOrganiserId(5L, ORGANISER)).willReturn(Optional.of(event));
+        given(categoryRepository.findByEventIdOrderByIdAsc(5L)).willReturn(List.of(general, vip));
+
+        assertThat(service.get(ORGANISER, 5L).ticketCategories()).containsExactly(
+                new TicketCategoryDetails(11L, "General", new BigDecimal("2500.00"), 100, 4),
+                new TicketCategoryDetails(12L, "VIP", new BigDecimal("7500.50"), 20, 2));
+
+        given(categoryRepository.findByEventIdOrderByIdAsc(5L)).willReturn(List.of());
+        assertThat(service.get(ORGANISER, 5L).ticketCategories()).isNotNull().isEmpty();
     }
 
     @Test

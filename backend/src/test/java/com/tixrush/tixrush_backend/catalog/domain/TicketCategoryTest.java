@@ -8,9 +8,17 @@ import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
-/** T021: {@link TicketCategory} invariants, mirroring the CHECK constraints of {@code ticket_categories}. */
+import com.tixrush.tixrush_backend.shared.error.ConflictException;
+import com.tixrush.tixrush_backend.shared.error.ErrorCode;
+
+/**
+ * T021/T023: {@link TicketCategory} invariants (mirroring the CHECK constraints of {@code ticket_categories}),
+ * replacement of its values and the draft-only rule.
+ */
 class TicketCategoryTest {
 
     private static final Instant NOW = Instant.parse("2026-12-21T08:00:00.123456789Z");
@@ -88,5 +96,69 @@ class TicketCategoryTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("event");
         assertThatThrownBy(() -> new TicketCategory(EVENT, "A", BigDecimal.ONE, 1, 1, null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("now");
+    }
+
+    // --- T023: update and draft-only ----------------------------------------------------------------------------------
+
+    @Test
+    void updateReplacesAllValuesKeepsEventAndCreationAndUsesTheSameRules() {
+        TicketCategory category = category("General", "2500.00", 100, 4);
+        Instant later = NOW.plusSeconds(60);
+
+        category.update("  Early Bird ", new BigDecimal("1999.9"), 50, 2, later);
+
+        assertThat(category.getName()).isEqualTo("Early Bird");
+        assertThat(category.getPrice()).isEqualTo(new BigDecimal("1999.90"));
+        assertThat(category.getSellableQuantity()).isEqualTo(50);
+        assertThat(category.getPerUserLimit()).isEqualTo(2);
+        assertThat(category.getUpdatedAt()).isEqualTo(Instant.parse("2026-12-21T08:01:00.123456Z"));
+        assertThat(category.getCreatedAt()).isEqualTo(Instant.parse("2026-12-21T08:00:00.123456Z"));
+        assertThat(category.getEvent()).isSameAs(EVENT);
+    }
+
+    @Test
+    void rejectedUpdateLeavesTheCategoryUnchanged() {
+        TicketCategory category = category("General", "2500.00", 100, 4);
+        Instant later = NOW.plusSeconds(1);
+
+        assertThatThrownBy(() -> category.update("X", new BigDecimal("-1"), 1, 1, later))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("negative");
+        assertThatThrownBy(() -> category.update("X", new BigDecimal("1.001"), 1, 1, later))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("decimal places");
+        assertThatThrownBy(() -> category.update("X", BigDecimal.ONE, 0, 1, later))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sellableQuantity");
+        assertThatThrownBy(() -> category.update("X", BigDecimal.ONE, 1, -1, later))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("perUserLimit");
+        assertThatThrownBy(() -> category.update(" ", BigDecimal.ONE, 1, 1, later))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("name");
+        assertThatThrownBy(() -> category.update("X", BigDecimal.ONE, 1, 1, NOW.minusSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("createdAt");
+
+        assertThat(category.getName()).isEqualTo("General");
+        assertThat(category.getPrice()).isEqualTo(new BigDecimal("2500.00"));
+        assertThat(category.getSellableQuantity()).isEqualTo(100);
+        assertThat(category.getPerUserLimit()).isEqualTo(4);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventStatus.class, names = {"PUBLISHED", "CANCELLED"})
+    void categoriesCanBeCreatedAndChangedOnlyWhileTheEventIsADraft(EventStatus status) {
+        Event event = new Event(1L, "Concert", null, "Colombo", Instant.parse("2027-02-01T18:30:00Z"),
+                Instant.parse("2027-01-10T10:00:00Z"), Instant.parse("2027-01-20T10:00:00Z"),
+                Instant.parse("2026-12-21T08:00:00Z"));
+        TicketCategory existing = new TicketCategory(event, "General", BigDecimal.TEN, 10, 1, NOW);
+        ReflectionTestUtils.setField(event, "status", status); // no transition method until T027
+
+        assertNotDraft(() -> new TicketCategory(event, "VIP", BigDecimal.TEN, 10, 1, NOW));
+        assertNotDraft(() -> existing.update("Changed", BigDecimal.ONE, 1, 1, NOW.plusSeconds(1)));
+        assertNotDraft(event::requireDraft);
+        assertThat(existing.getName()).isEqualTo("General");
+    }
+
+    private static void assertNotDraft(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(ConflictException.class, ex -> {
+            assertThat(ex.errorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION);
+            assertThat(ex.getMessage()).isEqualTo("Only draft events can be edited.");
+        });
     }
 }

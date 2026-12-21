@@ -36,6 +36,10 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import com.tixrush.tixrush_backend.catalog.application.EventDetails;
 import com.tixrush.tixrush_backend.catalog.application.EventDraft;
+import com.tixrush.tixrush_backend.catalog.application.EventWithTicketCategories;
+import com.tixrush.tixrush_backend.catalog.application.TicketCategoryDetails;
+import java.math.BigDecimal;
+import org.springframework.test.web.servlet.MvcResult;
 import com.tixrush.tixrush_backend.catalog.application.OrganiserEventService;
 import com.tixrush.tixrush_backend.catalog.domain.EventStatus;
 import com.tixrush.tixrush_backend.shared.error.BusinessException;
@@ -281,11 +285,26 @@ class OrganiserEventControllerTest {
 
     @Test
     void getReturnsTheEventOr404() throws Exception {
-        given(eventService.get(ORGANISER_ID, 42L)).willReturn(details(42L));
+        given(eventService.get(ORGANISER_ID, 42L)).willReturn(new EventWithTicketCategories(details(42L), List.of(
+                new TicketCategoryDetails(7L, "General", new BigDecimal("2500.00"), 100, 4),
+                new TicketCategoryDetails(8L, "Free", new BigDecimal("0.00"), 10, 1))));
         given(eventService.get(ORGANISER_ID, 43L)).willThrow(new NotFoundException("Event not found."));
 
-        mockMvc.perform(as(get(EVENTS + "/42"), "ORGANISER"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(42));
+        MvcResult detail = mockMvc.perform(as(get(EVENTS + "/42"), "ORGANISER"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(11))
+                .andExpect(jsonPath("$.id").value(42))
+                .andExpect(jsonPath("$.ticketCategories.length()").value(2))
+                .andExpect(jsonPath("$.ticketCategories[0].length()").value(5))
+                .andExpect(jsonPath("$.ticketCategories[0].id").value(7))
+                .andExpect(jsonPath("$.ticketCategories[0].name").value("General"))
+                .andExpect(jsonPath("$.ticketCategories[0].sellableQuantity").value(100))
+                .andExpect(jsonPath("$.ticketCategories[0].perUserLimit").value(4))
+                .andExpect(jsonPath("$.ticketCategories[1].id").value(8))
+                .andReturn();
+        // Exact decimals with two places in the JSON text itself (never a binary floating-point rendering).
+        org.assertj.core.api.Assertions.assertThat(detail.getResponse().getContentAsString())
+                .contains("\"price\":2500.00").contains("\"price\":0.00");
         mockMvc.perform(as(get(EVENTS + "/43"), "ORGANISER"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"))

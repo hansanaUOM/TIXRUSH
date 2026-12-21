@@ -141,15 +141,28 @@ public class Event {
      */
     public void updateDraft(String title, String description, String venue, Instant eventStartsAt,
             Instant saleStartsAt, Instant saleEndsAt, Instant now) {
-        if (status != EventStatus.DRAFT) {
-            throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, NOT_DRAFT_DETAIL);
-        }
+        requireDraft();
         Details details = Details.validate(title, description, venue, eventStartsAt, saleStartsAt, saleEndsAt);
         Instant updated = toStoredPrecision(requireNonNull(now, "now"));
         if (updated.isBefore(createdAt)) {
             throw new IllegalArgumentException("now must not be before createdAt");
         }
         apply(details, updated);
+    }
+
+    /**
+     * The draft-only rule shared by every change to an event's editable content: its details ({@link #updateDraft})
+     * and its ticket categories (created, edited and removed only while the event is a draft; T023).
+     *
+     * <p>Callers that act on a persisted event must hold its row lock (owner-scoped {@code SELECT ... FOR UPDATE}) for
+     * the whole transaction, so the status checked here cannot change before they commit.
+     *
+     * @throws ConflictException {@code INVALID_STATE_TRANSITION} (409) if the event is not a draft
+     */
+    public void requireDraft() {
+        if (status != EventStatus.DRAFT) {
+            throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, NOT_DRAFT_DETAIL);
+        }
     }
 
     private void apply(Details details, Instant updated) {

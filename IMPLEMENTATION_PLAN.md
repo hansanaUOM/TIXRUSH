@@ -214,6 +214,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   | `ACCOUNT_SUSPENDED` | 403 | Login / authenticated calls by a suspended user |
   | `INVALID_SALE_CONFIGURATION` | 400 | Well-formed but inconsistent sale data (e.g. end before start); refined from 422 to 400 in T022 (acceptance criterion) |
   | `INVALID_STATE_TRANSITION` | 409 | Lifecycle change not allowed from the current state |
+  | `DUPLICATE_TICKET_CATEGORY_NAME` | 409 | Another ticket category of the same event has this name, ignoring case (added T023) |
   | `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE` | 409 | Reservation outside the sale window / on a cancelled or closed sale |
   | `SOLD_OUT` | 409 | Not enough available inventory |
   | `QUANTITY_LIMIT_EXCEEDED` | 422 | Per-request or per-customer limit |
@@ -335,7 +336,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T020 | OpenAPI / Swagger UI | Should | COMPLETED |
 | T021 | Events and ticket categories schema | Must | COMPLETED |
 | T022 | Organiser event draft API | Must | COMPLETED |
-| T023 | Ticket category management API | Must | NOT STARTED |
+| T023 | Ticket category management API | Must | COMPLETED |
 | T024 | Flash sales and sale products schema | Must | NOT STARTED |
 | T025 | Organiser flash-sale draft API | Must | NOT STARTED |
 | T026 | Inventory pool schema with invariant constraints | Must | NOT STARTED |
@@ -1460,7 +1461,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     passed. The application log contained no token, password or secret. `tixrush_db` was not used.
 
 #### T023 — Ticket category management API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T022
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T022
 - **Objective:** Multiple categories per event with own price/inventory/limit (FR-07).
 - **Scope:** `POST/PUT/DELETE /api/v1/organiser/events/{eventId}/ticket-categories[/{id}]` while event is DRAFT;
   event detail DTO includes categories.
@@ -1470,6 +1471,50 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Add "General" (price 2500.00, quantity 100, limit 4) and "VIP" to your draft event; GET the
   event → both categories listed with exact decimal prices.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserTicketCategoryController`, `ROLE_ORGANISER` via the existing URL rule):
+    `POST /api/v1/organiser/events/{eventId}/ticket-categories` → `201` `TicketCategoryResponse {id, name, price,
+    sellableQuantity, perUserLimit}` (no `Location`: categories have no GET of their own; they are read through the
+    event detail); `PUT .../ticket-categories/{categoryId}` → `200` (full replacement); `DELETE ...` → `204`.
+    `GET /api/v1/organiser/events/{id}` now returns `OrganiserEventDetailResponse` = the T022 fields +
+    `ticketCategories` (ascending id; `[]` when none; two queries, no N+1). List/create/update event responses are
+    unchanged (the paginated list never loads categories).
+  - **Validation** (`TicketCategoryRequest`, same limits as `TicketCategory` and the columns): name trimmed, required,
+    ≤ 100; price `BigDecimal` (exact), ≥ 0, `@Digits(10, 2)` — more decimals rejected, never rounded (`10.500` is
+    normalised exactly to `10.50`, `10.505` → 400); quantity and limit `Long` 1–2147483647 (so overflow is a field
+    error) → `400 VALIDATION_FAILED`. New global setting `spring.jackson.deserialization.accept-float-as-int=false`:
+    Jackson's default silently truncated `"sellableQuantity": 1.5` to 1; now `400 INVALID_REQUEST` (no existing
+    request body had integer fields, so no existing contract changed).
+  - **Duplicate names:** the unique key `uk_ticket_categories_event_name` stays the only authority (no pre-check);
+    the flush inside the service maps exactly that key's violation to the new code
+    **`409 DUPLICATE_TICKET_CATEGORY_NAME`** (§5.1); other integrity errors are rethrown (→ 500). Detection is the
+    new `shared.persistence.UniqueConstraintViolations.isViolationOf(ex, constraint)` (same approach as identity's
+    `UserConstraintViolations`, which was left unchanged). Case-insensitive/accent-sensitive per T021.
+  - **Ownership / 404s:** organiser from `CurrentUser.id()` only. POST on a missing or foreign event → `404` "Event not
+    found." (as T022). PUT/DELETE → one identical `404` "Ticket category not found." for a missing/foreign event, a
+    missing category or a category of another event (`TicketCategoryRepository.findByIdAndEventId`; the category is
+    looked up only after the owned event was found). Existence before state, so `409` only concerns own resources.
+  - **Draft-only + locking:** new `Event.requireDraft()` (also used by `updateDraft`); `TicketCategory`'s constructor
+    and new `update(...)` call it, and the service calls it before delete → `409 INVALID_STATE_TRANSITION`. Every
+    category mutation first locks the owned parent event with T022's `findByIdAndOrganiserIdForUpdate` and keeps the
+    lock until commit, so a publish/cancel (T027) and a category mutation on the same event are serialised: whichever
+    locks second sees the other's committed result. Category mutations of one event are serialised too.
+  - **Tests:** unit `OrganiserTicketCategoryControllerTest` (28), `OrganiserTicketCategoryServiceTest` (11),
+    `UniqueConstraintViolationsTest` (2), `TicketCategoryTest` (8 → 12), `OrganiserEventServiceTest` (7 → 8),
+    `OrganiserEventControllerTest` (detail with categories, exact decimals); MySQL ITs `OrganiserTicketCategoryApiIT`
+    (26, the 24 listed scenarios) and `TicketCategoryConcurrencyIT` (3: create/update/delete blocked behind a
+    "publish" that holds the event lock are rejected with 409 and change nothing — no fixed sleeps, the test waits
+    until MySQL's processlist shows the mutation's `SELECT ... FOR UPDATE` blocked; 8 concurrent same-name creates →
+    one row, seven 409s).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 548 tests, Failsafe 179 tests, 0 failures, errors
+    or skipped. No migration (V3 already had everything), no env var, no dependency change.
+  - **Claude-performed manual verification (OPTIONAL):** packaged jar on port 18080 against `tixrush_test_db` (tables
+    truncated before/after, random bootstrap-admin password), real HTTP: the plan's manual step (General 2500.00/100/4
+    and VIP → detail lists both with `"price":2500.00` / `"price":7500.50`, DB rows match), field validation incl.
+    10.005 and fractional quantity, case-insensitive duplicate on create and rename → 409, update → 200 and DB updated,
+    delete → 204 and gone from the detail, other organiser's create/update/delete and wrong-event URL → identical 404s,
+    customer/admin → 403, no token → 401, create/update/delete after setting PUBLISHED in SQL → 409 with nothing
+    changed: 39/39 checks passed; no token, password or secret in the application log.
 
 #### T024 — Flash sales and sale products schema
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T021
@@ -2333,3 +2378,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-21 | T020 COMPLETED: springdoc-openapi 3.3.0 (verified compatible with Spring Boot 4.2.x: official matrix, release notes, parent POM 4.2.0); Swagger UI and `/v3/api-docs` off by default, enabled only by the new local profile `api-docs`, which also permits only those GET paths; HTTP bearer JWT scheme. P2 (identity) complete. No env var, no migration, Spring Boot unchanged. |
 | 2026-12-21 | T021 COMPLETED: `V3__create_events_and_ticket_categories.sql`, `Event`/`EventStatus`/`TicketCategory`, `EventRepository`/`TicketCategoryRepository`; §4.1 rows refined. **Q-02 resolved: `LKR`** via `tixrush.currency` (D-10 updated; first component of `TixrushProperties`). `Event` references its organiser by id (D-03 kept, chosen with the user; `docs/architecture.md` §4 clarifies that database foreign keys to another module's table are allowed; same one-line convention added to CLAUDE.md). No env var, no dependency change. |
 | 2026-12-21 | T022 COMPLETED: organiser event draft API (`POST/GET /api/v1/organiser/events`, `GET/PUT /api/v1/organiser/events/{id}`), owner-scoped queries (404 for other organisers' events), row lock on edit, `Event.updateDraft` and the event-start-after-sale-start rule. **§5.1 refined:** `INVALID_SALE_CONFIGURATION` 422 → 400. Times validated by `ApiTimestamp` (ISO-8601 with offset). Two identity ITs moved off `/api/v1/organiser/events` as an endpoint-less probe. No migration, env var or dependency change; no decisions changed. |
+| 2026-12-21 | T023 COMPLETED: ticket-category create/update/delete under `/api/v1/organiser/events/{eventId}/ticket-categories`, event detail includes `ticketCategories`; category mutations lock the owned parent event (T022's `findByIdAndOrganiserIdForUpdate`); `Event.requireDraft`, `TicketCategory.update`. **§5.1:** new code `DUPLICATE_TICKET_CATEGORY_NAME` (409). New `shared.persistence.UniqueConstraintViolations`. Jackson `accept-float-as-int=false` (fractional numbers for integer fields → 400). No migration, env var or dependency change; no decisions changed. |
