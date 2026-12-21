@@ -68,6 +68,10 @@ Backend (run from `backend/`):
 - Unit + MySQL integration tests: `.\mvnw.cmd verify` (Failsafe, `*IT` annotated with `@MySqlIntegrationTest`; needs
   MySQL and `TEST_DB_PASSWORD`). Test support lives in `src/test/java/.../testsupport/`.
 - Run: `.\mvnw.cmd spring-boot:run` (needs MySQL running and `DB_PASSWORD` provided — see README)
+- Run with Swagger UI (local only): `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=api-docs"` →
+  http://localhost:8080/swagger-ui.html. The OpenAPI docs are off by default; the `api-docs` profile
+  (`application-api-docs.properties`) is the only switch and must never be enabled in a deployment. New endpoints
+  appear automatically; public operations are marked from `SecurityConfiguration`'s path constants.
 
 Frontend (run from `frontend/`):
 - Dev server: `npm run dev` (http://localhost:3000)

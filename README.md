@@ -99,7 +99,7 @@ The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTA
 | Layer | Technology (versions as currently in the repository) |
 |---|---|
 | Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10; Vitest 5 + React Testing Library 16 (jsdom) for unit tests |
-| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator, Bean Validation), Spring Security 7.2 (OAuth2 Resource Server, HS256 JWT via Nimbus JOSE), Maven wrapper; CI on GitHub Actions |
+| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator, Bean Validation), Spring Security 7.2 (OAuth2 Resource Server, HS256 JWT via Nimbus JOSE), springdoc-openapi 3.3 (Swagger UI, local `api-docs` profile only), Maven wrapper; CI on GitHub Actions |
 | Database | MySQL Community Server 8.4 LTS (InnoDB), Flyway 12 schema migrations |
 | Planned additions | Playwright, k6 |
 | Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
@@ -395,8 +395,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (344 tests at T017), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (344 unit + 52 integration tests at T017) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (438 tests at T020), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (438 unit + 96 integration tests at T020) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -430,10 +430,31 @@ of a change. *(Status: both jobs confirmed green on GitHub Actions, T012.)*
 
 ## API documentation
 
-The API will be versioned under `/api/v1` and will use JSON DTOs. Errors will follow RFC 9457 Problem Details with a
+The API is versioned under `/api/v1` and uses JSON DTOs. Errors follow RFC 9457 Problem Details with a
 machine-readable `code` (for example `SOLD_OUT`, `HOLD_EXPIRED`, `IDEMPOTENCY_CONFLICT`). The planned endpoint
-outline is in `IMPLEMENTATION_PLAN.md` §5.1. Interactive OpenAPI/Swagger UI documentation is planned (task T020),
-subject to compatibility with Spring Boot 4.2.
+outline is in `IMPLEMENTATION_PLAN.md` §5.1.
+
+### Swagger UI (local development only)
+
+Interactive OpenAPI documentation (springdoc-openapi 3.3.0) is **off by default**: without the setting below,
+`/v3/api-docs` and Swagger UI are not available (`401` without a token, `404` with one). To switch it on locally,
+start the backend with the **`api-docs`** profile, from the `backend` folder:
+
+```powershell
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=api-docs"
+```
+
+Then open **http://localhost:8080/swagger-ui.html** in your browser (it redirects to `/swagger-ui/index.html`); the raw
+OpenAPI 3 JSON is at http://localhost:8080/v3/api-docs. Only these documentation pages become public; every API
+endpoint keeps its normal login and role rules. Never activate the `api-docs` profile in a deployed environment.
+
+To call protected endpoints from Swagger UI:
+
+1. Open **POST /api/v1/auth/login** → **Try it out**, enter your email and password, **Execute**, and copy the
+   `accessToken` value from the response (without the quotes).
+2. Click **Authorize** (top right), paste the token (without the word `Bearer`), click **Authorize**, then **Close**.
+3. Operations with a lock icon now send `Authorization: Bearer <token>`. Registration and login have no lock: they
+   need no token. The token is kept only in that browser tab (not stored); it expires after 60 minutes.
 
 Implemented endpoints:
 
@@ -462,7 +483,7 @@ revocation in v1.
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI next (T020) |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI for local development (T020) done. Phase complete |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |

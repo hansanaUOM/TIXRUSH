@@ -332,7 +332,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T017 | JWT authentication, roles and `/users/me` | Must | COMPLETED |
 | T018 | Admin bootstrap and organiser provisioning | Must | COMPLETED |
 | T019 | Admin user management API | Must | COMPLETED |
-| T020 | OpenAPI / Swagger UI | Should | NOT STARTED |
+| T020 | OpenAPI / Swagger UI | Should | COMPLETED |
 | T021 | Events and ticket categories schema | Must | NOT STARTED |
 | T022 | Organiser event draft API | Must | NOT STARTED |
 | T023 | Ticket category management API | Must | NOT STARTED |
@@ -1290,7 +1290,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     T019 report.
 
 #### T020 — OpenAPI / Swagger UI
-- **Status:** NOT STARTED · **Priority:** Should · **Depends on:** T017
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Should · **Depends on:** T017
 - **Objective:** Discoverable API docs.
 - **Scope:** Add a springdoc-openapi version compatible with Spring Boot 4.2 (verify before adding; if none is
   compatible, record BLOCKED with reason and skip); bearer security scheme; permit docs paths in local profile only.
@@ -1299,6 +1299,41 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Start backend, open http://localhost:8080/swagger-ui/index.html → TixRush API with the auth
   endpoints; "Authorize" accepts a bearer token.
 - **Done when:** Criteria met (or documented BLOCKED with compatibility evidence).
+- **Implementation notes (2026-12-21):**
+  - **Compatibility evidence (checked before adding):** springdoc.org FAQ compatibility matrix: Spring Boot 4.2.x →
+    springdoc-openapi 3.2.1–3.3.x; GitHub release v3.3.0 (2026-12-12): "Spring Boot 4.2.x line (built on Spring Boot
+    4.2.0)"; Maven Central `org.springdoc:springdoc-openapi:3.3.0` POM parent = `spring-boot-starter-parent` 4.2.0;
+    latest release on Central = 3.3.0. Added `springdoc-openapi-starter-webmvc-ui` **3.3.0** (pinned property
+    `springdoc-openapi.version`; brings swagger-core 3.0.0 (Jackson 3), swagger-ui 5.36.0, webjars-locator-lite).
+    Spring Boot stays 4.2.1 (dependency tree checked); no other dependency changed.
+  - **Off by default:** `application.properties` sets `springdoc.api-docs.enabled=false`,
+    `springdoc.swagger-ui.enabled=false` (plus `paths-to-match=/api/**`, `document-title=TixRush API`,
+    `persist-authorization=false`, `validator-url=none`). New profile **`api-docs`**
+    (`application-api-docs.properties`, local development only) enables both. No new environment variable.
+  - `SecurityConfiguration`: only if `springdoc.api-docs.enabled=true`, `GET` on `/v3/api-docs`, `/v3/api-docs/**`,
+    `/swagger-ui.html`, `/swagger-ui/**` is permitted; otherwise unchanged (docs paths → 401 without token, 404 with
+    one). `TOKENLESS_PATHS` / `PUBLIC_CATALOGUE_GET_PATHS` made public constants (values unchanged; the auth rule now
+    uses the constant instead of the identical literal).
+  - `shared.api.OpenApiConfiguration` (`@ConditionalOnProperty springdoc.api-docs.enabled=true`): info "TixRush API",
+    version `v1`, description; HTTP bearer scheme `bearerAuth` (`bearerFormat: JWT`) as global requirement; an
+    `OpenApiCustomizer` sets `security: []` on operations public in the filter chain (same constants). No endpoint or
+    contract changed.
+  - Tests: `ApiDocumentationEnabledIT` (5: full application started with profiles `test` + `api-docs` on a random
+    port, real HTTP — spec JSON/metadata, bearer scheme + global requirement, all 7 identity endpoints with public
+    login/registration and protected others, real DTO schemas, no Actuator/test paths, Swagger UI redirect + page +
+    swagger-config, application endpoints still 401 with ProblemDetail/correlation ID, `POST /v3/api-docs` 401),
+    `ApiDocumentationDisabledIT` (3: default test context — docs paths 401 ProblemDetail, 404 with a valid token,
+    `OpenApiConfiguration` not loaded and both springdoc switches `false`).
+  - Automated verification by Claude: `.\mvnw.cmd test` → **438 unit tests** pass (unchanged);
+    `.\mvnw.cmd clean verify` → **438 unit + 96 integration tests** pass (was 88); Flyway only on `tixrush_test_db`.
+  - Manual verification: **OPTIONAL — performed by Claude** against `tixrush_test_db` (port 18080; random JWT key;
+    bootstrap disabled by explicit empty properties; test rows deleted afterwards): packaged jar with the profile (HTTP
+    checks), packaged jar without profile (docs 401/404, app unaffected), the documented
+    `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=api-docs"` (spec and UI 200, `/users/me` 401), and
+    **real headless Microsoft Edge 159** driven over the Chrome DevTools Protocol: Swagger UI rendered "TixRush API"
+    v1 with 7 operations and lock icons only on protected ones; Authorize accepted a real token; Try it out on
+    `GET /api/v1/users/me` sent `Authorization: Bearer <exactly that token>` and received 200 with the 6 safe fields.
+    Logs contained no token, password or secret.
 
 ### P3 — Events, ticket categories and flash-sale catalogue
 
@@ -2197,3 +2232,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T017 COMPLETED: `role` claim → `ROLE_*` (allow-list, `FACTOR_BEARER` kept), URL rules `/api/v1/admin/**` → ADMIN, `/api/v1/organiser/**` → ORGANISER (no role hierarchy: admins get 403 on organiser paths, per §5.1), `GET /api/v1/users/me`, `CurrentUser` helper. No migration, dependency or env var. No decisions changed. |
 | 2026-12-20 | T018 COMPLETED: optional first-admin bootstrap from `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` (no-op if an admin exists; partial/invalid/colliding settings fail startup), `PATCH /api/v1/admin/users/{id}/role` (CUSTOMER ↔ ORGANISER only; no self-change; other admins not changeable). Q-04 resolved. §5.2 row detailed. Policy decision: `ADMIN` is never assignable or removable through the API. No migration. |
 | 2026-12-20 | T019 COMPLETED: `GET /api/v1/admin/users` (database pagination/search/role filter, `PageResponse` introduced, §5.1 pagination convention), `POST /api/v1/admin/users/{id}/suspend|reactivate` (idempotent; no self-change; other admins not suspendable). Row lock added to role changes (T018) and status changes against lost updates. CLAUDE.md: manual-verification classification (ESSENTIAL/OPTIONAL/NOT APPLICABLE), Claude-performed verification, graphical tools preferred. No migration. |
+| 2026-12-21 | T020 COMPLETED: springdoc-openapi 3.3.0 (verified compatible with Spring Boot 4.2.x: official matrix, release notes, parent POM 4.2.0); Swagger UI and `/v3/api-docs` off by default, enabled only by the new local profile `api-docs`, which also permits only those GET paths; HTTP bearer JWT scheme. P2 (identity) complete. No env var, no migration, Spring Boot unchanged. |

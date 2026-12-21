@@ -8,6 +8,7 @@ import jakarta.servlet.DispatcherType;
 import com.tixrush.tixrush_backend.shared.web.CorrelationIdFilter;
 
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -61,6 +62,9 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
  *       {@code /api/v1/organiser[/**]} → {@code ROLE_ORGANISER} only (an admin is <em>not</em> an organiser); every
  *       method. They come before the public rules, so no future public rule can open these namespaces by accident.
  *       {@code /api/v1/users/me} → any authenticated user. <b>Everything else requires authentication.</b></li>
+ *   <li><b>API documentation</b> (T020): {@code GET} on the springdoc paths ({@link #API_DOCS_PATHS}) is public only if
+ *       {@code springdoc.api-docs.enabled=true} (the {@code api-docs} profile, local development only). By default the
+ *       rule is not added and those paths need authentication like any other path.</li>
  *   <li><b>401/403</b> are written as ProblemDetails by {@link ProblemDetailSecurityHandler}, installed both as the
  *       general entry point/access-denied handler and as the resource server's own (which otherwise defaults to
  *       Spring's {@code BearerTokenAuthenticationEntryPoint} with an empty body).</li>
@@ -75,10 +79,14 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
 @Import(JwtConfiguration.class)
 public class SecurityConfiguration {
 
-    /** Paths where a bearer token is ignored: registration and login never need, and must not fail on, a token. */
-    static final String TOKENLESS_PATHS = "/api/v1/auth/**";
+    /**
+     * Public registration/login paths; a bearer token is ignored there (registration and login never need, and must not
+     * fail on, a token). Public so that the OpenAPI document (T020) marks exactly these operations as public.
+     */
+    public static final String TOKENLESS_PATHS = "/api/v1/auth/**";
 
-    static final String[] PUBLIC_CATALOGUE_GET_PATHS = {
+    /** {@code GET} on these is public (catalogue). Public for the OpenAPI document (T020). */
+    public static final String[] PUBLIC_CATALOGUE_GET_PATHS = {
             "/api/v1/events", "/api/v1/events/**", "/api/v1/flash-sales", "/api/v1/flash-sales/**"};
 
     /** Admin-only namespace (plan §5.1); {@code /**} also matches {@code /api/v1/admin} itself. */
@@ -89,6 +97,16 @@ public class SecurityConfiguration {
 
     /** The caller's own profile: any authenticated role. */
     static final String CURRENT_USER_PATH = "/api/v1/users/me";
+
+    /**
+     * springdoc's OpenAPI document and Swagger UI resources (T020). Permitted ({@code GET} only) <b>only</b> when
+     * {@code springdoc.api-docs.enabled=true}, which only the {@code api-docs} profile sets; otherwise they fall under
+     * "authenticated" (401 without a token) and springdoc does not register them at all (404 with a token).
+     */
+    static final String[] API_DOCS_PATHS = {"/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**"};
+
+    /** Property that switches springdoc's endpoints on; {@code false} in {@code application.properties}. */
+    static final String API_DOCS_ENABLED_PROPERTY = "springdoc.api-docs.enabled";
 
     /** Methods the API uses. Preflight {@code OPTIONS} is handled by the CORS filter itself. */
     static final List<String> CORS_ALLOWED_METHODS = List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE");
@@ -105,7 +123,8 @@ public class SecurityConfiguration {
     @Bean
     SecurityFilterChain apiSecurityFilterChain(HttpSecurity http,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver handlerExceptionResolver,
-            CorsConfigurationSource corsConfigurationSource, JwtDecoder jwtDecoder) throws Exception {
+            CorsConfigurationSource corsConfigurationSource, JwtDecoder jwtDecoder,
+            @Value("${" + API_DOCS_ENABLED_PROPERTY + ":false}") boolean apiDocsEnabled) throws Exception {
         ProblemDetailSecurityHandler problemHandler = new ProblemDetailSecurityHandler(handlerExceptionResolver);
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -123,15 +142,20 @@ public class SecurityConfiguration {
                         .authenticationEntryPoint(problemHandler)
                         .accessDeniedHandler(problemHandler)
                         .jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(jwtAuthenticationConverter())))
-                .authorizeHttpRequests(requests -> requests
-                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                        .requestMatchers(ADMIN_PATHS).hasRole("ADMIN")
-                        .requestMatchers(ORGANISER_PATHS).hasRole("ORGANISER")
-                        .requestMatchers(CURRENT_USER_PATH).authenticated()
-                        .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                        .requestMatchers("/api/v1/auth/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, PUBLIC_CATALOGUE_GET_PATHS).permitAll()
-                        .anyRequest().authenticated());
+                .authorizeHttpRequests(requests -> {
+                    requests
+                            .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                            .requestMatchers(ADMIN_PATHS).hasRole("ADMIN")
+                            .requestMatchers(ORGANISER_PATHS).hasRole("ORGANISER")
+                            .requestMatchers(CURRENT_USER_PATH).authenticated()
+                            .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                            .requestMatchers(TOKENLESS_PATHS).permitAll()
+                            .requestMatchers(HttpMethod.GET, PUBLIC_CATALOGUE_GET_PATHS).permitAll();
+                    if (apiDocsEnabled) {
+                        requests.requestMatchers(HttpMethod.GET, API_DOCS_PATHS).permitAll();
+                    }
+                    requests.anyRequest().authenticated();
+                });
         return http.build();
     }
 

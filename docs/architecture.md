@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-20 (T019).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T020).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T019)
+### Current implementation state (T020)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -144,7 +144,7 @@ business rules.
 
 Planned additions: the transactional outbox (T043).
 
-## 6. Security baseline (T014), bearer tokens (T016) and roles (T017)
+## 6. Security baseline (T014), bearer tokens (T016), roles (T017) and API docs (T020)
 
 One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) protects the whole backend.
 
@@ -222,6 +222,38 @@ One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) pr
   method `PasswordEncoderFactories.createDelegatingPasswordEncoder()` was not used: it also accepts legacy ids such as
   `{noop}` (plain text) or `{MD5}` when matching. BCrypt rejects passwords over **72 bytes** (UTF-8), so registration
   must limit bytes, not just characters.
+
+### 6.1 API documentation: OpenAPI and Swagger UI (T020)
+
+**Library:** springdoc-openapi **3.3.0** (`springdoc-openapi-starter-webmvc-ui`; swagger-core 3.0, Swagger UI 5.36,
+Jackson 3). Chosen from evidence, not assumption: springdoc's compatibility matrix maps Spring Boot 4.2.x to 3.2.1–3.3.x,
+the 3.3.0 release notes say "Spring Boot 4.2.x line (built on Spring Boot 4.2.0)", and its parent POM is
+`spring-boot-starter-parent` 4.2.0. Boot is not managed by springdoc here; the project stays on 4.2.1. The version is
+pinned in `pom.xml` (`springdoc-openapi.version`).
+
+**Off by default.** `application.properties` sets `springdoc.api-docs.enabled=false` and
+`springdoc.swagger-ui.enabled=false`: springdoc registers no endpoints, and `SecurityConfiguration` adds no permit
+rule. So `/v3/api-docs` and `/swagger-ui/**` fall under "authenticated" (`401` without a token, `404` with one). The
+only switch is the Spring profile **`api-docs`** (`application-api-docs.properties`, local development only), which
+turns both on. `SecurityConfiguration` reads the same property (`springdoc.api-docs.enabled`) and only then permits
+**`GET`** on `/v3/api-docs`, `/v3/api-docs/**`, `/swagger-ui.html` and `/swagger-ui/**`. Nothing else becomes public;
+`/api/**` keeps every rule.
+
+**Document contents** (`shared.api.OpenApiConfiguration`, loaded only when enabled):
+- `info`: "TixRush API", version `v1`, a short description including how to authenticate.
+- One security scheme, `bearerAuth`: `type: http`, `scheme: bearer`, `bearerFormat: JWT`. It is the global default
+  requirement, so Swagger UI's **Authorize** sends `Authorization: Bearer <token>` on protected operations.
+- Operations that the filter chain makes public (`/api/v1/auth/**`, `GET` catalogue paths) get `security: []`. An
+  `OpenApiCustomizer` matches them with the same `SecurityConfiguration` constants, so the docs cannot drift from the
+  real rules.
+- Only `/api/**` is documented (`springdoc.paths-to-match`); Actuator is not.
+
+**Swagger UI settings:**
+- Page title "TixRush API" (`document-title`).
+- `persist-authorization=false`: the token stays in the tab's memory, not in `localStorage`.
+- `validator-url=none`: the browser never sends the specification to the public swagger.io validator.
+
+No secret is part of the document, and no endpoint was added or changed.
 
 ## 7. Identity: registration (T015) and login (T016)
 
