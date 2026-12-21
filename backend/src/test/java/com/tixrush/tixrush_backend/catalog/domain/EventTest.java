@@ -5,9 +5,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Instant;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
-/** T021: {@link Event} invariants, mirroring the CHECK constraints of {@code events} (no database). */
+import com.tixrush.tixrush_backend.shared.error.BusinessException;
+import com.tixrush.tixrush_backend.shared.error.ConflictException;
+import com.tixrush.tixrush_backend.shared.error.ErrorCode;
+
+/**
+ * T021/T022: {@link Event} invariants (mirroring the CHECK constraints of {@code events}), the schedule rules and
+ * draft-only editing (no database).
+ */
 class EventTest {
 
     private static final Instant NOW = Instant.parse("2026-12-21T08:00:00Z");
@@ -55,16 +66,92 @@ class EventTest {
 
     @Test
     void saleMustEndStrictlyAfterItStarts() {
-        assertThatThrownBy(() -> event(1L, "T", null, "V", SALE_END, SALE_START))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("saleEndsAt");
-        assertThatThrownBy(() -> event(1L, "T", null, "V", SALE_START, SALE_START))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("saleEndsAt");
+        assertInvalidSchedule(() -> event(1L, "T", null, "V", SALE_END, SALE_START), Event.SALE_WINDOW_DETAIL);
+        assertInvalidSchedule(() -> event(1L, "T", null, "V", SALE_START, SALE_START), Event.SALE_WINDOW_DETAIL);
         // Equal at the stored (microsecond) precision: MySQL would see end = start.
-        assertThatThrownBy(() -> event(1L, "T", null, "V", SALE_START, SALE_START.plusNanos(999)))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("saleEndsAt");
+        assertInvalidSchedule(() -> event(1L, "T", null, "V", SALE_START, SALE_START.plusNanos(999)),
+                Event.SALE_WINDOW_DETAIL);
 
         assertThat(event(1L, "T", null, "V", SALE_START, SALE_START.plusNanos(1000)).getSaleEndsAt())
                 .isEqualTo(SALE_START.plusNanos(1000));
+    }
+
+    @Test
+    void eventMustStartStrictlyAfterTheSaleStarts() {
+        assertInvalidSchedule(() -> new Event(1L, "T", null, "V", SALE_START, SALE_START, SALE_END, NOW),
+                Event.EVENT_START_DETAIL);
+        assertInvalidSchedule(() -> new Event(1L, "T", null, "V", SALE_START.minusSeconds(1), SALE_START, SALE_END,
+                NOW), Event.EVENT_START_DETAIL);
+        assertInvalidSchedule(() -> new Event(1L, "T", null, "V", SALE_START.plusNanos(999), SALE_START, SALE_END,
+                NOW), Event.EVENT_START_DETAIL);
+
+        // Allowed: during the sale window (e.g. late sales for a running event) or after it.
+        assertThat(new Event(1L, "T", null, "V", SALE_START.plusNanos(1000), SALE_START, SALE_END, NOW)
+                .getEventStartsAt()).isEqualTo(SALE_START.plusNanos(1000));
+        assertThat(new Event(1L, "T", null, "V", SALE_END.plusSeconds(1), SALE_START, SALE_END, NOW)).isNotNull();
+    }
+
+    // --- updateDraft --------------------------------------------------------------------------------------------------
+
+    @Test
+    void updateDraftReplacesEveryEditableDetailAndKeepsOrganiserStatusAndCreation() {
+        Event event = new Event(7L, "Old", "Old description", "Old venue", EVENT_START, SALE_START, SALE_END, NOW);
+        Instant later = NOW.plusSeconds(60).plusNanos(123_456_789);
+
+        event.updateDraft("New", null, "New venue", EVENT_START.plusSeconds(3600), SALE_START.plusSeconds(1),
+                SALE_END.plusSeconds(2), later);
+
+        assertThat(event.getTitle()).isEqualTo("New");
+        assertThat(event.getDescription()).isNull();
+        assertThat(event.getVenue()).isEqualTo("New venue");
+        assertThat(event.getEventStartsAt()).isEqualTo(EVENT_START.plusSeconds(3600));
+        assertThat(event.getSaleStartsAt()).isEqualTo(SALE_START.plusSeconds(1));
+        assertThat(event.getSaleEndsAt()).isEqualTo(SALE_END.plusSeconds(2));
+        assertThat(event.getUpdatedAt()).isEqualTo(NOW.plusSeconds(60).plusNanos(123_456_000));
+        assertThat(event.getOrganiserId()).isEqualTo(7L);
+        assertThat(event.getStatus()).isEqualTo(EventStatus.DRAFT);
+        assertThat(event.getCreatedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void rejectedUpdateLeavesTheEventUnchanged() {
+        Event event = new Event(7L, "Old", null, "Old venue", EVENT_START, SALE_START, SALE_END, NOW);
+
+        assertInvalidSchedule(() -> event.updateDraft("New", null, "New venue", EVENT_START, SALE_END, SALE_START,
+                NOW.plusSeconds(1)), Event.SALE_WINDOW_DETAIL);
+        assertThatThrownBy(() -> event.updateDraft(" ", null, "New venue", EVENT_START, SALE_START, SALE_END,
+                NOW.plusSeconds(1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> event.updateDraft("New", null, "New venue", EVENT_START, SALE_START, SALE_END,
+                NOW.minusNanos(1000))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("createdAt");
+
+        assertThat(event.getTitle()).isEqualTo("Old");
+        assertThat(event.getSaleStartsAt()).isEqualTo(SALE_START);
+        assertThat(event.getUpdatedAt()).isEqualTo(NOW);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventStatus.class, names = {"PUBLISHED", "CANCELLED"})
+    void onlyADraftCanBeEdited(EventStatus status) {
+        Event event = new Event(7L, "Old", null, "Old venue", EVENT_START, SALE_START, SALE_END, NOW);
+        // No transition method exists yet (T027); simulate an event loaded from the database in this status.
+        ReflectionTestUtils.setField(event, "status", status);
+
+        assertThatThrownBy(() -> event.updateDraft("New", null, "V", EVENT_START, SALE_START, SALE_END,
+                NOW.plusSeconds(1)))
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.errorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION);
+                    assertThat(ex.getMessage()).isEqualTo(Event.NOT_DRAFT_DETAIL);
+                });
+        assertThat(event.getTitle()).isEqualTo("Old");
+        assertThat(event.getStatus()).isEqualTo(status);
+    }
+
+    private static void assertInvalidSchedule(ThrowingCallable call, String detail) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(BusinessException.class, ex -> {
+            assertThat(ex.errorCode()).isEqualTo(ErrorCode.INVALID_SALE_CONFIGURATION);
+            assertThat(ex.status().value()).isEqualTo(400);
+            assertThat(ex.getMessage()).isEqualTo(detail);
+        });
     }
 
     @Test

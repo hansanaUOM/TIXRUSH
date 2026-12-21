@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T021).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T022).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T021)
+### Current implementation state (T022)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -24,10 +24,10 @@ concrete reason (SRS §6.4–6.5).
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021) | Flash sales/products (T024), inventory pools (T026) and later module tables |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021). Persistence only, see §8 | `application` and `api`: organiser event/category APIs (T022/T023), flash sales (T024/T025), publish/cancel (T027/T028), public browsing (T029/T030) |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021), `application` (`OrganiserEventService`; T022), `api` (organiser event draft API `/api/v1/organiser/events`; T022). See §8 | Ticket-category API (T023), flash sales (T024/T025), publish/cancel (T027/T028), public browsing (T029/T030) |
 | Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
-`identity` and `catalog` (persistence only) have code; all other modules are still package skeletons.
+`identity` and `catalog` have code; all other modules are still package skeletons.
 
 ## 2. Modules
 
@@ -421,8 +421,8 @@ All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles 
 
 ## 8. Catalog: events and ticket categories (T021)
 
-T021 adds the catalogue's **persistence foundation only**: tables, entities and repositories. There is no catalog
-`application` or `api` code yet; organisers get endpoints in T022 (events) and T023 (categories).
+T021 added the catalogue's persistence foundation (tables, entities, repositories; this section); T022 added the
+organiser event draft API on top of it (§8.1). Ticket-category endpoints follow in T023.
 
 ```mermaid
 erDiagram
@@ -458,7 +458,8 @@ that bypass Java).
 
 | Rule | Entity | MySQL |
 |---|---|---|
-| Sale ends strictly after it starts (FR-09) | `Event` constructor, compared at microsecond (stored) precision | `ck_events_sale_window` |
+| Sale ends strictly after it starts (FR-09) | `Event` (constructor and `updateDraft`), compared at microsecond (stored) precision; `400 INVALID_SALE_CONFIGURATION` since T022 | `ck_events_sale_window` |
+| Event starts strictly after the sale starts (T022) | `Event`, same precision and error code | — (application rule) |
 | Status is one of the enum names | `EventStatus`; new events are always `DRAFT` | `ck_events_status` (`ascii_bin`) |
 | Title, venue non-blank; description absent or non-blank (≤ 5000) | `Event` constructor | `ck_events_*_not_blank`, `ck_events_description_valid` |
 | Organiser exists | positive `organiserId` | `fk_events_organiser` |
@@ -486,8 +487,9 @@ Design decisions:
 - **Sellable quantity is not stock.** It is the quantity the organiser configures while the event is a draft. Stock
   (available/held/sold) lives in the `inventory` module's pools, created from these quantities when the event is
   published (T026/T027); catalog never changes stock afterwards.
-- **No mutators yet.** The entities have constructors and getters only. Editing (T022/T023) and the publish/cancel
-  transitions (T027, conditional `WHERE status = ...` updates) are added with their rules.
+- **Mutators arrive with their rules.** `Event.updateDraft` (T022) replaces the editable details of a DRAFT event;
+  `TicketCategory` editing comes with T023, and the publish/cancel transitions with T027 (conditional
+  `WHERE status = ...` updates).
 - **Exceptions.** Duplicate names and foreign-key failures surface as `DataIntegrityViolationException` (MySQL 1062,
   1452/1451); CHECK violations (3819) do not (see §3). T021 adds no exception mapping; T022/T023 map exactly the
   `uk_ticket_categories_event_name` violation to `409`, not every integrity failure.
@@ -496,6 +498,53 @@ Tests: `EventTest`, `TicketCategoryTest` (entity rules), `EventRepositoryIT`, `T
 constraint with plain SQL that bypasses Java, plus concurrent duplicate-name inserts), `CatalogSchemaIT` (Flyway
 history, Hibernate validation, keys, indexes, CHECKs, collations, currency) against `tixrush_test_db`, and
 `CatalogMigrationScriptTest` (V3 only creates the two tables).
+
+### 8.1 Organiser event draft API (T022)
+
+`catalog.api.OrganiserEventController` → `catalog.application.OrganiserEventService` → `Event` /
+`EventRepository`. Only `ROLE_ORGANISER` gets past the existing URL rule on `/api/v1/organiser/**` (customers and
+admins: `403`; no or invalid token: `401`).
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/organiser/events` | `201`, `Location: /api/v1/organiser/events/{id}`, new event with `status: DRAFT` |
+| `GET /api/v1/organiser/events?page&size` | `200` `PageResponse` of the caller's events, oldest first, paginated by MySQL |
+| `GET /api/v1/organiser/events/{id}` | `200`, or `404` if missing **or another organiser's** |
+| `PUT /api/v1/organiser/events/{id}` | `200` with the replaced details; `404` as above; `409 INVALID_STATE_TRANSITION` if not DRAFT |
+
+Body of POST and PUT (`EventRequest`): `title`, `description` (optional), `venue`, `eventStartsAt`, `saleStartsAt`,
+`saleEndsAt`. Response (`OrganiserEventResponse`): those fields plus `id`, `status`, `createdAt`, `updatedAt`.
+
+**Ownership.** The organiser is always `CurrentUser.id()` from the verified token. `organiserId`, `status` or `id` in
+a body are not bound to anything. Every lookup includes the organiser in the query (`findByIdAndOrganiserId`,
+`findByIdAndOrganiserIdForUpdate`), so another organiser's event is indistinguishable from a missing one: the same
+`404 NOT_FOUND` body ("Event not found."), on GET and PUT, whatever that event's status (ownership is checked before
+the DRAFT rule, so a `409` cannot leak existence either).
+
+**Validation in three layers, each rule in exactly one place:**
+
+1. *Shape* (request DTO, Bean Validation) → `400 VALIDATION_FAILED` with `errors[{field, message}]`: required fields;
+   title and venue trimmed, non-blank, ≤ 200; description ≤ 5000 (blank = none); times must satisfy
+   `catalog.api.ApiTimestamp`, an ISO-8601 date-time **with** an offset (`Z` or `±hh:mm`), converted to UTC, inside
+   the range MySQL `DATETIME` can store (1970–9999). Times are bound as strings and checked there because Jackson's
+   `Instant` binding would silently accept epoch numbers and report bad values without the field name. The DTO limits
+   are the entity's constants, so the entity's own `IllegalArgumentException` checks cannot be reached through the API.
+2. *Business rules* (`Event`, constructor and `updateDraft`) → `400 INVALID_SALE_CONFIGURATION`: sale end strictly
+   after sale start; event start strictly after sale start; both at microsecond precision. Drafts may lie in the past:
+   "the sale window must end in the future" is a publish rule (T027).
+3. *Lifecycle* (`Event.updateDraft`) → `409 INVALID_STATE_TRANSITION` for PUBLISHED or CANCELLED events.
+
+`ErrorCode.INVALID_SALE_CONFIGURATION` was refined from 422 to **400** in T022 (plan §5.1).
+
+**Transactions and locking.** Each operation is one short transaction with "now" from the injected `Clock`. PUT loads
+the event with `SELECT ... FOR UPDATE` (owner-scoped). Hibernate writes all columns on update, so without the lock an
+edit that read DRAFT could write `status = 'DRAFT'` back over a concurrent publish/cancel (T027) — a lost update.
+With it, a concurrent conditional status change waits for the edit and then applies (`EventRepositoryIT`). A rejected
+edit changes nothing (the entity validates everything before assigning).
+
+Tests: `OrganiserEventControllerTest` (MVC slice behind the real security chain with signed tokens; mocked service),
+`OrganiserEventServiceTest` (mocked repository, fixed clock), `EventTest`, and `OrganiserEventApiIT` against MySQL with
+real registration, login and tokens.
 
 ## 9. HTTP request flow
 

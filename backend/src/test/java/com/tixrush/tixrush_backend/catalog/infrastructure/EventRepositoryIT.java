@@ -16,6 +16,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +30,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.tixrush.tixrush_backend.catalog.domain.Event;
 import com.tixrush.tixrush_backend.catalog.domain.EventStatus;
@@ -48,6 +56,9 @@ class EventRepositoryIT {
 
     @Autowired
     private DatabaseCleaner databaseCleaner;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private long organiserId;
 
@@ -151,6 +162,65 @@ class EventRepositoryIT {
         assertThat(page1.getContent()).extracting(Event::getId).containsExactly(third);
         assertThat(page0.getTotalElements()).isEqualTo(3);
         assertThat(page0.getTotalPages()).isEqualTo(2);
+    }
+
+    @Test
+    void lockingLookupIsOwnerScoped() {
+        long otherOrganiserId = insertOrganiser(jdbcTemplate, "other@example.com");
+        Long id = eventRepository.saveAndFlush(draftEvent(organiserId, "Mine")).getId();
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+
+        Optional<Event> own = tx.execute(status -> eventRepository.findByIdAndOrganiserIdForUpdate(id, organiserId));
+        Optional<Event> foreign = tx.execute(
+                status -> eventRepository.findByIdAndOrganiserIdForUpdate(id, otherOrganiserId));
+
+        assertThat(own).isPresent();
+        assertThat(foreign).isEmpty();
+    }
+
+    /**
+     * T022: an edit holds the row lock from read to commit, so a concurrent conditional status change (as T027's
+     * publish will do) waits, and the edit cannot write the stale {@code DRAFT} status back over it (Hibernate updates
+     * every column). Without the lock the final status would be DRAFT.
+     */
+    @Test
+    void editHoldingTheRowLockCannotOverwriteAConcurrentStatusChange() throws Exception {
+        Long id = eventRepository.saveAndFlush(draftEvent(organiserId, "Original")).getId();
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> edit = executor.submit(() -> tx.executeWithoutResult(status -> {
+                Event event = eventRepository.findByIdAndOrganiserIdForUpdate(id, organiserId).orElseThrow();
+                locked.countDown();
+                sleep(700); // the concurrent status change below starts and must wait for this transaction
+                event.updateDraft("Edited", null, "V", EVENT_START, SALE_START, SALE_END, CREATED.plusSeconds(1));
+            }));
+            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+            long started = System.nanoTime();
+            int published = jdbcTemplate.update(
+                    "UPDATE events SET status = 'PUBLISHED' WHERE id = ? AND status = 'DRAFT'", id);
+            long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            edit.get(10, TimeUnit.SECONDS);
+
+            assertThat(published).isEqualTo(1);
+            assertThat(waitedMillis).as("status change waited for the edit's lock").isGreaterThanOrEqualTo(300);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbcTemplate.queryForMap("SELECT title, status FROM events WHERE id = ?", id))
+                .containsEntry("title", "Edited")
+                .containsEntry("status", "PUBLISHED");
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(ex);
+        }
     }
 
     // --- CHECK constraints enforced by MySQL (plain SQL, bypassing the entity) ----------------------------------------

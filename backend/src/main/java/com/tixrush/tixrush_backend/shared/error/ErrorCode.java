@@ -28,7 +28,8 @@ public enum ErrorCode {
     ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN),
 
     // Catalogue and sale lifecycle (P3)
-    INVALID_SALE_CONFIGURATION(HttpStatus.UNPROCESSABLE_CONTENT),
+    /** Well-formed but inconsistent sale data, e.g. a sale ending before it starts (400 since T022; was 422). */
+    INVALID_SALE_CONFIGURATION(HttpStatus.BAD_REQUEST),
     INVALID_STATE_TRANSITION(HttpStatus.CONFLICT),
     SALE_NOT_OPEN(HttpStatus.CONFLICT),
     SALE_ENDED(HttpStatus.CONFLICT),

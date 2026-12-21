@@ -212,7 +212,7 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   | `EMAIL_ALREADY_REGISTERED` | 409 | Registration (T015) |
   | `INVALID_CREDENTIALS` | 401 | Login (T016) |
   | `ACCOUNT_SUSPENDED` | 403 | Login / authenticated calls by a suspended user |
-  | `INVALID_SALE_CONFIGURATION` | 422 | Well-formed but inconsistent sale data (e.g. end before start) |
+  | `INVALID_SALE_CONFIGURATION` | 400 | Well-formed but inconsistent sale data (e.g. end before start); refined from 422 to 400 in T022 (acceptance criterion) |
   | `INVALID_STATE_TRANSITION` | 409 | Lifecycle change not allowed from the current state |
   | `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE` | 409 | Reservation outside the sale window / on a cancelled or closed sale |
   | `SOLD_OUT` | 409 | Not enough available inventory |
@@ -334,7 +334,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T019 | Admin user management API | Must | COMPLETED |
 | T020 | OpenAPI / Swagger UI | Should | COMPLETED |
 | T021 | Events and ticket categories schema | Must | COMPLETED |
-| T022 | Organiser event draft API | Must | NOT STARTED |
+| T022 | Organiser event draft API | Must | COMPLETED |
 | T023 | Ticket category management API | Must | NOT STARTED |
 | T024 | Flash sales and sale products schema | Must | NOT STARTED |
 | T025 | Organiser flash-sale draft API | Must | NOT STARTED |
@@ -1391,7 +1391,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     used; it is migrated to V3 (two new empty tables, users untouched) the next time the user starts the backend.
 
 #### T022 — Organiser event draft API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T017, T021
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T017, T021
 - **Objective:** Organisers create and edit draft events (FR-05/06/09).
 - **Scope:** `POST/GET /api/v1/organiser/events`, `GET/PUT /organiser/events/{id}`; DTO validation + domain checks
   (sale window, event start after sale start, title lengths); ownership: organisers see/edit only their own events;
@@ -1402,6 +1402,62 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** As organiser (token from T018), POST an event with `saleStartsAt`/`saleEndsAt` in ISO-8601 UTC
   (e.g. `2027-01-10T10:00:00Z`) → 201 `status: DRAFT`. POST with end before start → 400.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserEventController`, `ROLE_ORGANISER` only via the existing
+    `/api/v1/organiser/**` rule): `POST /api/v1/organiser/events` → `201` + `Location: /api/v1/organiser/events/{id}`,
+    `status: DRAFT`; `GET /api/v1/organiser/events?page&size` → `PageResponse` (D-04 convention: page ≥ 0 default 0,
+    size 1–100 default 20, database pagination via `findByOrganiserIdOrderByIdAsc`, oldest first);
+    `GET /api/v1/organiser/events/{id}` → `200`; `PUT /api/v1/organiser/events/{id}` → `200` (full replacement of
+    title, description, venue and the three times; an omitted description is removed). Response
+    `OrganiserEventResponse {id, title, description, venue, eventStartsAt, saleStartsAt, saleEndsAt, status, createdAt,
+    updatedAt}` (no organiser field; categories join in T023).
+  - **Ownership:** the organiser id is always `CurrentUser.id()`; `organiserId`/`status`/`id` in a body are not bound.
+    Reads use `findByIdAndOrganiserId`; edits use the new `EventRepository.findByIdAndOrganiserIdForUpdate`
+    (owner-scoped `SELECT ... FOR UPDATE`). Another organiser's event and a missing event give byte-identical
+    `404 NOT_FOUND` ("Event not found."), also on PUT and whatever the foreign event's status (ownership is checked
+    before the status). Customers/admins → `403 ACCESS_DENIED`; missing/invalid token → `401 UNAUTHENTICATED`.
+  - **Row lock on edit:** Hibernate writes every column, so without a lock an edit that read DRAFT could write
+    `status = 'DRAFT'` back over a concurrent publish/cancel (T027). `EventRepositoryIT` proves a concurrent
+    conditional `UPDATE ... SET status='PUBLISHED' WHERE status='DRAFT'` waits for the edit and wins (final status
+    PUBLISHED, title edited). T027 must keep using conditional updates or the same lock.
+  - **Validation:** request DTO `EventRequest` (title/venue trimmed, `@NotBlank`, ≤ 200; description optional, blank →
+    none, ≤ 5000; same limits as the entity) → `400 VALIDATION_FAILED` with `errors[]`. Times are strings checked by
+    the new constraint `catalog.api.ApiTimestamp`: ISO-8601 **with** an offset (`Z` or `±hh:mm`), converted to UTC,
+    within 1970-01-01T00:00:00Z–9999-12-31T23:59:59.999999Z; anything else (no offset, epoch numbers, invalid dates,
+    years MySQL `DATETIME` cannot store) → `400 VALIDATION_FAILED` naming the field. (Binding `Instant` directly was
+    rejected: Jackson silently accepts epoch numbers and reports malformed times without the field name.) Malformed
+    JSON → `400 INVALID_REQUEST`.
+  - **Schedule rules in the domain** (`Event`, shared by constructor and the new `updateDraft`): sale end strictly
+    after sale start, and **event start strictly after sale start** (new; application rule, no CHECK constraint),
+    compared at microsecond precision → `BusinessException(INVALID_SALE_CONFIGURATION)` = `400`. Missing values or
+    bad lengths stay `IllegalArgumentException` (unreachable through the API). `updateDraft` on a non-DRAFT event →
+    `409 INVALID_STATE_TRANSITION` ("Only draft events can be edited."); a rejected edit changes nothing. The sale
+    window is **not** required to be in the future in a draft (that is a publish rule, T027).
+  - **Contract refinement:** `ErrorCode.INVALID_SALE_CONFIGURATION` 422 → **400** (§5.1; the code was unused before,
+    and T022's acceptance criterion requires 400). T021's `EventTest` sale-window assertions now expect that business
+    exception instead of `IllegalArgumentException`.
+  - **Components:** `catalog.application.OrganiserEventService` (create/list/get/update, one short transaction each,
+    injected `Clock`), `EventDraft` (command, no organiser/status), `EventDetails` (result); `catalog.api`
+    `OrganiserEventController`, `EventRequest`, `OrganiserEventResponse`, `ApiTimestamp`. No migration, dependency,
+    env var or security-rule change.
+  - **Existing tests adjusted (not weakened):** `CurrentUserApiIT` and `AdminUserRoleApiIT` used
+    `/api/v1/organiser/events` as an endpoint-less probe expecting 404. Following T019's precedent for admin paths,
+    `CurrentUserApiIT` now probes `/api/v1/organiser/no-endpoint-here`, and `AdminUserRoleApiIT` expects the real
+    endpoint's `200` (stronger).
+  - **Tests:** unit `OrganiserEventServiceTest` (7), `OrganiserEventControllerTest` (31: MVC slice behind the real
+    security chain with signed tokens), `EventTest` (6 → 11); MySQL ITs `OrganiserEventApiIT` (19, real
+    register/login/tokens), `EventRepositoryIT` (+2: owner-scoped lock, lock prevents lost status update).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 502 tests, Failsafe 150 tests, 0 failures,
+    errors or skipped; Flyway stayed at V3 on `tixrush_test_db`.
+  - **Claude-performed manual verification (OPTIONAL):** the packaged jar started on port 18080 against
+    `tixrush_test_db` (test tables truncated before and after; bootstrap admin with a random password generated for
+    the run), driven over real HTTP: 3 registrations, admin promotion of 2 users through
+    `PATCH /api/v1/admin/users/{id}/role`, logins, then create (201, Location, DB row owned by the caller, body
+    `organiserId`/`status` ignored), get, paginated list, size=101 → 400, end-before-start and event-start = sale-start
+    → 400 `INVALID_SALE_CONFIGURATION`, zone-less time → 400 field error, nothing stored by rejected requests, other
+    organiser GET/PUT → 404 identical to a missing id, other organiser's list empty, customer/admin → 403, no token →
+    401, PUT own draft → 200 and DB updated, PUT after setting PUBLISHED in SQL → 409 and row unchanged: 30/30 checks
+    passed. The application log contained no token, password or secret. `tixrush_db` was not used.
 
 #### T023 — Ticket category management API
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T022
@@ -2276,3 +2332,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T019 COMPLETED: `GET /api/v1/admin/users` (database pagination/search/role filter, `PageResponse` introduced, §5.1 pagination convention), `POST /api/v1/admin/users/{id}/suspend|reactivate` (idempotent; no self-change; other admins not suspendable). Row lock added to role changes (T018) and status changes against lost updates. CLAUDE.md: manual-verification classification (ESSENTIAL/OPTIONAL/NOT APPLICABLE), Claude-performed verification, graphical tools preferred. No migration. |
 | 2026-12-21 | T020 COMPLETED: springdoc-openapi 3.3.0 (verified compatible with Spring Boot 4.2.x: official matrix, release notes, parent POM 4.2.0); Swagger UI and `/v3/api-docs` off by default, enabled only by the new local profile `api-docs`, which also permits only those GET paths; HTTP bearer JWT scheme. P2 (identity) complete. No env var, no migration, Spring Boot unchanged. |
 | 2026-12-21 | T021 COMPLETED: `V3__create_events_and_ticket_categories.sql`, `Event`/`EventStatus`/`TicketCategory`, `EventRepository`/`TicketCategoryRepository`; §4.1 rows refined. **Q-02 resolved: `LKR`** via `tixrush.currency` (D-10 updated; first component of `TixrushProperties`). `Event` references its organiser by id (D-03 kept, chosen with the user; `docs/architecture.md` §4 clarifies that database foreign keys to another module's table are allowed; same one-line convention added to CLAUDE.md). No env var, no dependency change. |
+| 2026-12-21 | T022 COMPLETED: organiser event draft API (`POST/GET /api/v1/organiser/events`, `GET/PUT /api/v1/organiser/events/{id}`), owner-scoped queries (404 for other organisers' events), row lock on edit, `Event.updateDraft` and the event-start-after-sale-start rule. **§5.1 refined:** `INVALID_SALE_CONFIGURATION` 422 → 400. Times validated by `ApiTimestamp` (ISO-8601 with offset). Two identity ITs moved off `/api/v1/organiser/events` as an endpoint-less probe. No migration, env var or dependency change; no decisions changed. |
