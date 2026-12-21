@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T026).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T027).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T026)
+### Current implementation state (T027)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -24,9 +24,9 @@ concrete reason (SRS §6.4–6.5).
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024), `inventory_pools` (`V5`, T026) | Later module tables (reservations T034, ...) |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025). See §8 | Publish/cancel (T027/T028), public browsing (T029/T030) |
-| `inventory`: `domain` (`InventoryPool`, `InventorySourceType`, `InventoryPoolStatus`), `infrastructure` (`InventoryPoolRepository`), `application` (`InventoryService.createPool`, `NewInventoryPool`, `InventoryPoolDetails`, `InventoryPoolAlreadyExistsException`); internal only, no endpoint (T026). See §10 | Pool creation on publish and closing on cancel (T027/T028), hold/release/confirm (T031) |
-| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025) | Publish/cancel (T027/T028), the public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025, `EventLifecycleService` T027), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025, event publish/cancel T027). See §8 | Flash-sale publish/cancel (T028), public browsing (T029/T030) |
+| `inventory`: `domain` (`InventoryPool`, `InventorySourceType`, `InventoryPoolStatus`), `infrastructure` (`InventoryPoolRepository`), `application` (`InventoryService.createPool` T026, `InventoryService.closePools` T027, `NewInventoryPool`, `InventoryPoolDetails`, `InventoryPoolAlreadyExistsException`); internal only, no endpoint; called by event publish/cancel (T027). See §10 | Flash-sale pools (T028), hold/release/confirm (T031) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025), event publish/cancel (T027) | Flash-sale publish/cancel (T028), the public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
 
 `identity`, `catalog` and `inventory` have code; all other modules are still package skeletons.
 
@@ -736,6 +736,62 @@ chain), `OrganiserFlashSaleServiceTest`, `OrganiserSaleProductServiceTest` (lock
 `FlashSaleTest`/`SaleProductTest` (update rules), and against MySQL `OrganiserFlashSaleApiIT`,
 `OrganiserSaleProductApiIT`, `FlashSaleConcurrencyIT` and `SaleProductRepositoryIT` (bulk delete).
 
+### 8.5 Event publish and cancel (T027)
+
+`catalog.api.OrganiserEventLifecycleController` → `catalog.application.EventLifecycleService` → `Event.publish` /
+`Event.cancel` and the inventory module's `InventoryService`. Organisers only (the `/api/v1/organiser/**` rule), no
+request body, the organiser from `CurrentUser`.
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/organiser/events/{id}/publish` | `200` event with `status: PUBLISHED`; one ACTIVE pool per ticket category. `404` missing/foreign (identical); `409 INVALID_STATE_TRANSITION` not a draft; `400 INVALID_SALE_CONFIGURATION` no category, or the sale end is not after now (a running sale may be published) |
+| `POST /api/v1/organiser/events/{id}/cancel` | `200` event with `status: CANCELLED`; a published event's pools CLOSED. `404` as above; `409 INVALID_STATE_TRANSITION` already cancelled |
+
+**Lifecycle (plan §4.4).** DRAFT → PUBLISHED → CANCELLED, plus DRAFT → CANCELLED; CANCELLED is final and only drafts
+are editable, so a published event and its categories are frozen. **Q-07:** a published event can be cancelled even
+after tickets were sold; its pools are closed (no new holds), while reservations, orders and money are left as they are
+(refunds are out of scope; later customer views can show "event cancelled").
+
+**One transaction, catalog → inventory.** Each operation is one `@Transactional` method of `EventLifecycleService`:
+
+1. `EventRepository.findByIdAndOrganiserIdForUpdate` locks the owned event row until commit — the same lock T022's
+   edit and every T023 category mutation take first, so all changes to one event are serialised.
+2. Categories are read under the lock, so the pools are provisioned from exactly the committed categories.
+3. `Event.publish(categoryCount, now)` / `Event.cancel(now)` apply the rules; the change is flushed.
+4. Inventory through its public application service only (D-03): `createPool(TICKET_CATEGORY, categoryId,
+   sellableQuantity)` per category, or `closePools(TICKET_CATEGORY, categoryIds)` when a PUBLISHED event is cancelled
+   (a draft has no pools). Both use `Propagation.REQUIRED`, so they join this transaction, and catalog never catches
+   their exceptions: a duplicate pool (`InventoryPoolAlreadyExistsException`, 409) or an inconsistent pool
+   (`IllegalStateException`, 500) rolls back the status change and every pool written in the attempt.
+
+```mermaid
+sequenceDiagram
+    participant O as Organiser
+    participant S as EventLifecycleService
+    participant I as InventoryService
+    participant D as MySQL
+    O->>S: POST /organiser/events/{id}/publish + JWT
+    S->>D: BEGIN; SELECT ... FROM events WHERE id = ? AND organiser_id = me FOR UPDATE
+    D-->>S: event (or none → 404)
+    S->>D: SELECT ... FROM ticket_categories WHERE event_id = ? ORDER BY id
+    S->>S: Event.publish(count, now) (409 / 400)
+    S->>D: UPDATE events SET status = 'PUBLISHED', updated_at = ?
+    loop each category
+        S->>I: createPool(TICKET_CATEGORY, categoryId, sellableQuantity)
+        I->>D: INSERT inventory_pools (... ACTIVE)
+    end
+    S->>D: COMMIT (event lock released)
+    S-->>O: 200 {status: PUBLISHED}
+```
+
+**Concurrency outcomes** (all proven deterministically in `EventLifecycleConcurrencyIT`): two publishes — the second
+waits for the lock, then sees PUBLISHED → 409, pools exist once; cancel behind publish — the new pools are closed;
+publish behind cancel → 409, no pools; a category create/update behind publish → 409; publish behind category changes →
+pools from the committed values. Never CANCELLED with ACTIVE pools, never PUBLISHED with missing pools.
+
+Tests: `EventLifecycleTest`, `EventLifecycleServiceTest`, `OrganiserEventLifecycleControllerTest`, and against MySQL
+`EventLifecycleApiIT` (incl. the publish and cancel rollback cases) and `EventLifecycleConcurrencyIT`.
+
 ## 9. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
@@ -838,6 +894,12 @@ edited, its `sellable_quantity` is configuration, not stock.
 
 - **Transactions.** `@Transactional` (`REQUIRED`): it joins the publish transaction, so all pools of a sale are created
   atomically with its status change and a failure leaves no partial pools; alone it runs in its own transaction.
+- **Closing (T027).** `InventoryService.closePools(sourceType, sourceIds)` is the cancellation counterpart: one
+  conditional `UPDATE ... SET status = 'CLOSED', updated_at = ? WHERE source_type = ? AND source_id IN (...) AND status
+  = 'ACTIVE'` (`InventoryPoolRepository.closeActivePools`), restricted to one source type, never touching the counters
+  and deleting nothing. Every listed item must have had an ACTIVE pool; if fewer rows changed, an
+  `IllegalStateException` reports the inconsistency and rolls back the caller's transaction. Also `REQUIRED`. Used by
+  event cancellation (§8.5) and, with `SALE_PRODUCT`, by T028.
 - **Duplicates.** The unique key is the authority; there is no read-before-insert check (it could not stop a race).
   A second insert for the same source waits for the first transaction's uncommitted row and fails with MySQL 1062 once
   it commits (or succeeds if it rolls back). Exactly a violation of `uk_inventory_pools_source` becomes

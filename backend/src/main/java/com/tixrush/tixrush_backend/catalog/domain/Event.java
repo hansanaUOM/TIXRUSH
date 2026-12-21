@@ -43,8 +43,9 @@ import com.tixrush.tixrush_backend.shared.error.ErrorCode;
  * uses identity's entities (decision D-03); the foreign key {@code fk_events_organiser} guarantees the user exists.
  * Ownership is checked by the application service through owner-scoped queries; the organiser id never changes.
  *
- * <p>A new event is always {@link EventStatus#DRAFT}; only a draft can be edited ({@link #updateDraft}). The
- * publish/cancel transitions are added by T027. Times are UTC instants truncated to microseconds; "now" comes from the
+ * <p>A new event is always {@link EventStatus#DRAFT}; only a draft can be edited ({@link #updateDraft}). The only
+ * status changes are {@link #publish} (DRAFT → PUBLISHED) and {@link #cancel} (DRAFT/PUBLISHED → CANCELLED), T027;
+ * there is no general status setter. Times are UTC instants truncated to microseconds; "now" comes from the
  * injected {@link java.time.Clock} (decision D-11). Never exposed through the API (decision D-04).
  */
 @Entity
@@ -64,6 +65,11 @@ public class Event {
     static final String EVENT_START_DETAIL = "The event must start after the sale starts (eventStartsAt after "
             + "saleStartsAt).";
     static final String NOT_DRAFT_DETAIL = "Only draft events can be edited.";
+    static final String PUBLISH_NOT_DRAFT_DETAIL = "Only draft events can be published.";
+    static final String NO_TICKET_CATEGORIES_DETAIL = "Add at least one ticket category before publishing the event.";
+    static final String SALE_ALREADY_ENDED_DETAIL = "The sale has already ended (saleEndsAt must be in the future to "
+            + "publish).";
+    static final String ALREADY_CANCELLED_DETAIL = "This event is already cancelled.";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -164,6 +170,66 @@ public class Event {
         if (status != EventStatus.DRAFT) {
             throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, NOT_DRAFT_DETAIL);
         }
+    }
+
+    /**
+     * DRAFT → PUBLISHED (T027, FR-05/09). Checked in this order: the event is a draft ({@code 409}); it has at least
+     * one ticket category; its sale window is consistent; the sale ends strictly after {@code now} (the sale may
+     * already have started). The caller must hold the event's row lock and count the categories under it, and creates
+     * the inventory pools in the same transaction ({@code EventLifecycleService}).
+     *
+     * @param ticketCategoryCount number of the event's ticket categories, read under the row lock
+     * @param now                 current time from the injected UTC {@code Clock}; not before {@link #getCreatedAt()}
+     * @throws ConflictException        {@code INVALID_STATE_TRANSITION} if the event is not a draft
+     * @throws BusinessException        {@code INVALID_SALE_CONFIGURATION} if there is no category, the sale window is
+     *                                  inconsistent or the sale has already ended
+     * @throws IllegalArgumentException for a negative count or an invalid {@code now}
+     */
+    public void publish(int ticketCategoryCount, Instant now) {
+        if (ticketCategoryCount < 0) {
+            throw new IllegalArgumentException("ticketCategoryCount must not be negative");
+        }
+        Instant at = transitionTime(now);
+        if (status != EventStatus.DRAFT) {
+            throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, PUBLISH_NOT_DRAFT_DETAIL);
+        }
+        if (ticketCategoryCount == 0) {
+            throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, NO_TICKET_CATEGORIES_DETAIL);
+        }
+        requireSaleWindow(saleStartsAt, saleEndsAt);
+        if (!saleEndsAt.isAfter(at)) {
+            throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, SALE_ALREADY_ENDED_DETAIL);
+        }
+        this.status = EventStatus.PUBLISHED;
+        this.updatedAt = at;
+    }
+
+    /**
+     * DRAFT or PUBLISHED → CANCELLED (T027). Allowed for a published event whatever has been sold (Q-07): existing
+     * reservations and orders are left as they are and refunds are out of scope. The caller must hold the event's row
+     * lock and close the event's inventory pools in the same transaction if it was published.
+     *
+     * @param now current time from the injected UTC {@code Clock}; not before {@link #getCreatedAt()}
+     * @return the status the event had before, so the caller knows whether pools exist to close
+     * @throws ConflictException {@code INVALID_STATE_TRANSITION} if the event is already cancelled
+     */
+    public EventStatus cancel(Instant now) {
+        Instant at = transitionTime(now);
+        if (status == EventStatus.CANCELLED) {
+            throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, ALREADY_CANCELLED_DETAIL);
+        }
+        EventStatus previous = status;
+        this.status = EventStatus.CANCELLED;
+        this.updatedAt = at;
+        return previous;
+    }
+
+    private Instant transitionTime(Instant now) {
+        Instant at = toStoredPrecision(requireNonNull(now, "now"));
+        if (at.isBefore(createdAt)) {
+            throw new IllegalArgumentException("now must not be before createdAt");
+        }
+        return at;
     }
 
     private void apply(Details details, Instant updated) {

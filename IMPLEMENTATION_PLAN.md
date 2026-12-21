@@ -175,9 +175,12 @@ callback → `SUCCEEDED_AFTER_RELEASE` (no order; needs manual refund — out of
 
 ### 4.4 Catalogue lifecycle
 
-`DRAFT` (editable; categories/products and quantities editable) → `PUBLISHED` (inventory pools created; only
-non-inventory fields editable) → `CANCELLED` (pools CLOSED; no new holds; existing holds left to expire/cancel —
-handling of confirmed orders on cancellation is out of scope: refunds). Derived customer-facing sale status:
+`DRAFT` (editable; categories/products and quantities editable) → `PUBLISHED` (inventory pools created in the
+same transaction, one per category/product; the sale and its categories/products are no longer editable in v1) →
+`CANCELLED` (pools CLOSED in the same transaction, counters unchanged; no new holds; existing holds left to
+expire/cancel; confirmed orders are kept and not refunded — Q-07, refunds out of scope). `DRAFT` → `CANCELLED` is also
+allowed (no pools exist); `CANCELLED` is final. Publishing requires ≥ 1 category/product and a sale end in the future
+(the sale may already have started). Implemented for events in T027. Derived customer-facing sale status:
 `UPCOMING`, `ON_SALE`, `SOLD_OUT`, `ENDED`, `CANCELLED`.
 
 ---
@@ -276,7 +279,7 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 | Q-04 | Can organisers self-register, or are they created/promoted by an admin? | **Resolved (T018):** an admin promotes an existing customer account (`PATCH /api/v1/admin/users/{id}/role`); no organiser self-registration. | T018 |
 | Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | **Resolved (T024):** yes — organisers own both events and flash sales (`flash_sales.organiser_id` → `users.id`, stored as an id like `events.organiser_id`). | T024 |
 | Q-06 | One ticket per unit or one ticket per order? (FR-29 allows either.) | One ticket per unit. | T050 |
-| Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | Allow cancellation; mark sale CANCELLED; refunds out of scope; show orders as "event cancelled". | T027 |
+| Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | **Resolved (T027):** yes. The event becomes `CANCELLED` and its inventory pools `CLOSED` (no new holds); existing reservations and confirmed orders are not cancelled, modified or refunded (refunds are out of scope); customer-facing order/event views can show the event as cancelled in later tasks. Same rule for flash sales (T028). | T027 |
 | Q-08 | Hosting target (P12). | Decide in T099 after core is stable. | T099 |
 
 ---
@@ -340,7 +343,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T024 | Flash sales and sale products schema | Must | COMPLETED |
 | T025 | Organiser flash-sale draft API | Must | COMPLETED |
 | T026 | Inventory pool schema with invariant constraints | Must | COMPLETED |
-| T027 | Publish and cancel events | Must | NOT STARTED |
+| T027 | Publish and cancel events | Must | COMPLETED |
 | T028 | Publish and cancel flash sales | Must | NOT STARTED |
 | T029 | Public event catalogue API | Must | NOT STARTED |
 | T030 | Public flash-sale catalogue API | Must | NOT STARTED |
@@ -1699,7 +1702,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     dependency, error code or security change; V1–V4 unchanged.
 
 #### T027 — Publish and cancel events
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T023, T026
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T023, T026
 - **Objective:** Event lifecycle with inventory provisioning (§4.4, FR-05/09).
 - **Scope:** `POST /organiser/events/{id}/publish` (validates: ≥1 category, sale window valid and ending in the future;
   conditional DRAFT→PUBLISHED; creates one pool per category in the same transaction — via T026's
@@ -1712,6 +1715,53 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Publish your event → `status: PUBLISHED`; in Workbench
   `SELECT * FROM inventory_pools;` → one row per category with available = total. Publish again → 409.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserEventLifecycleController`, existing `/api/v1/organiser/**` ORGANISER rule, no
+    body): `POST /api/v1/organiser/events/{id}/publish` and `.../cancel` → `200` `OrganiserEventResponse` (the T022
+    event shape) with `status` `PUBLISHED` / `CANCELLED`. Errors: `404 NOT_FOUND` "Event not found." for missing and
+    other organisers' events (identical); publish of a non-draft → `409 INVALID_STATE_TRANSITION` "Only draft events
+    can be published."; no category → `400 INVALID_SALE_CONFIGURATION` "Add at least one ticket category before
+    publishing the event."; sale end not after now (`Clock`) → `400 INVALID_SALE_CONFIGURATION` "The sale has already
+    ended (saleEndsAt must be in the future to publish)." (a sale that already started may be published); cancel of a
+    cancelled event → `409 INVALID_STATE_TRANSITION` "This event is already cancelled."; a data inconsistency while
+    closing pools → generic `500 INTERNAL_ERROR`. No new error code (existing codes fit). Order of checks: ownership →
+    status → categories → sale window → sale end.
+  - **Domain:** `Event.publish(ticketCategoryCount, now)` and `Event.cancel(now)` (returns the previous status); no
+    general status setter. **Q-07 resolved** (allowed; see §6).
+  - **Transactions / concurrency** (`catalog.application.EventLifecycleService`): one `@Transactional` method per
+    operation: lock the owned event (`EventRepository.findByIdAndOrganiserIdForUpdate`, held until commit) → read the
+    categories under the lock → domain transition → flush → inventory calls. The lock is the one T022 edits and every
+    T023 category mutation take first, so publish, cancel, edits and category changes of one event are serialised
+    (a category change waiting behind a publish gets 409; a publish waiting behind category changes provisions from the
+    committed categories). The status change is a managed-entity update under that row lock (equivalent to the planned
+    conditional `WHERE status = 'DRAFT'` update); T026's unique key is a second guard against duplicate pools.
+  - **Inventory:** publish calls `InventoryService.createPool(NewInventoryPool(TICKET_CATEGORY, categoryId,
+    sellableQuantity))` per category (ascending id); cancel of a PUBLISHED event calls the new
+    `InventoryService.closePools(TICKET_CATEGORY, categoryIds)` — one conditional `UPDATE inventory_pools SET status =
+    'CLOSED', updated_at = ? WHERE source_type = ? AND source_id IN (...) AND status = 'ACTIVE'`
+    (`InventoryPoolRepository.closeActivePools`, flushes first, does not clear the persistence context), counters never
+    touched, nothing deleted; if fewer rows than distinct ids changed (a pool missing or already CLOSED),
+    `IllegalStateException` (not concealed). Both inventory methods are `REQUIRED` and their exceptions are never caught
+    by catalog, so any failure rolls back the status change and every pool created/closed in that attempt. A DRAFT
+    cancel touches no pools. Catalog uses only inventory's public application contract and its value enum
+    `InventorySourceType` (D-03); reusable by T028 with `SALE_PRODUCT`.
+  - **Tests:** unit `EventLifecycleTest` (10), `EventLifecycleServiceTest` (9: lock → categories → transition → pools
+    ordering, no inventory calls on rejection, failures propagated), `OrganiserEventLifecycleControllerTest` (9 incl.
+    403 customer/admin, 401, 500 mapping), `InventoryServiceTest` (4 → 8: `closePools`); MySQL `EventLifecycleApiIT`
+    (14: one/several categories, other events untouched, no categories/ended sale → 400, running sale publishable,
+    re-publish of published/cancelled → 409, identical 404s, 401/403, **publish rollback** — a pre-existing conflicting
+    pool for the second category: 409, event DRAFT, the first category's pool gone, conflicting pool unchanged, and the
+    auto-increment gap proves both INSERTs ran — draft cancel without pools, published cancel with simulated holds/sales
+    (orders do not exist yet) → pools CLOSED with identical counters, other event untouched, re-cancel 409, **cancel
+    rollback** — one pool corrupted to CLOSED: 500, event still PUBLISHED, the other pool still ACTIVE although the
+    UPDATE had closed it — and foreign cancel 404), `EventLifecycleConcurrencyIT` (6, deterministic via processlist, no
+    sleeps: double publish → one 409 and one pool per category; cancel behind publish → CANCELLED with all pools
+    CLOSED; publish behind cancel → 409, no pools; category create/update behind publish → 409, pool matches the stored
+    quantity; publish behind category update/delete/create → pools from the committed categories), `InventoryServiceIT`
+    (7 → 9: `closePools` type-scoped with counters kept; a missing/closed pool rolls back the others).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 709 tests, Failsafe 334 tests, 0 failures,
+    errors or skipped. OPTIONAL real-HTTP verification on `tixrush_test_db` with retained demo data (see task report).
+    No migration (V1–V5 unchanged), env var, dependency, error code or security-rule change.
 
 #### T028 — Publish and cancel flash sales
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T025, T026, T027
@@ -1719,6 +1769,9 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Scope / criteria / verification:** Mirror T027 for flash sales and products. (T025 already provides
   `FlashSaleRepository.findByIdAndOrganiserIdForUpdate` as the lock every flash-sale edit/delete and product mutation
   takes — publish/cancel must take it too, or use a conditional status update — and `FlashSale.requireDraft()`.)
+  T027 provides the pattern to mirror: `EventLifecycleService` (lock → read products → domain transition → flush →
+  `InventoryService.createPool(SALE_PRODUCT, ...)` / `InventoryService.closePools(SALE_PRODUCT, productIds)`, never
+  catching their exceptions) and `EventLifecycleConcurrencyIT`; Q-07's answer applies to flash sales too.
 - **Manual verification:** Publish your flash sale; `inventory_pools` gains a `SALE_PRODUCT` row.
 - **Done when:** Criteria met.
 
@@ -2538,3 +2591,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-21 | T024 COMPLETED: `V4__create_flash_sales_and_sale_products.sql`, `FlashSale`/`FlashSaleStatus`/`SaleProduct`, `FlashSaleRepository`/`SaleProductRepository`; §4.1 rows refined. **Q-05 resolved** (organiser-owned, id only, D-03). Decision: sale-product names are not unique within a flash sale (SRS establishes no such rule). Sale-window and price rules shared in `CatalogRules`. Finding: `ascii_bin` pads spaces, so V4's status CHECK compares binary values (V3's `ck_events_status` gap recorded, unchanged). No env var or dependency change; no decisions changed. |
 | 2026-12-21 | T025 COMPLETED: organiser flash-sale draft API (`POST/GET /api/v1/organiser/flash-sales`, `GET/PUT/DELETE /api/v1/organiser/flash-sales/{id}`) and products (`POST/PUT/DELETE .../flash-sales/{flashSaleId}/products[/{productId}]`); detail includes `products`; owner-scoped 404s; flash-sale edits/deletion and product mutations lock the owned flash sale (T024's `findByIdAndOrganiserIdForUpdate`); `FlashSale.updateDraft`, `SaleProduct.update`, `SaleProductRepository.deleteByFlashSaleId`; shared `catalog.api.PriceInput`. Note added to T028. CLAUDE.md: new permanent rule "OPTIONAL verification data retention" (requested by the user). No migration, env var, dependency or error-code change; no decisions changed. |
 | 2026-12-21 | T026 COMPLETED: `V5__create_inventory_pools.sql` (polymorphic `(source_type, source_id)` without FK, `uk_inventory_pools_source`, CHECKs for non-negative counters, `available + held + sold = total`, binary-exact status/source type, positive source id, timestamps); `InventoryPool`/`InventorySourceType`/`InventoryPoolStatus`, `InventoryPoolRepository`, `InventoryService.createPool` (duplicate → `InventoryPoolAlreadyExistsException`, existing `409 INVALID_STATE_TRANSITION`); §4.1 row refined; note added to T027. D-12 implemented as written; no decision changed; no env var, dependency or error-code change. |
+| 2026-12-21 | T027 COMPLETED: `POST /api/v1/organiser/events/{id}/publish` and `/cancel`; `Event.publish`/`Event.cancel`; `EventLifecycleService` (event row lock, pools created/closed in the same transaction through `InventoryService`); new `InventoryService.closePools` + `InventoryPoolRepository.closeActivePools` (one conditional UPDATE, type-scoped, counters untouched, inconsistency → exception). **Q-07 resolved:** cancelling a published event with confirmed orders is allowed; pools CLOSED; no reservation/order changes, no refunds. §4.4 refined (published sales not editable in v1; DRAFT → CANCELLED allowed). Note added to T028. No migration, env var, dependency or error-code change. |

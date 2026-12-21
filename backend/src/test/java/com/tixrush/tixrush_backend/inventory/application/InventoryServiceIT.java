@@ -160,6 +160,47 @@ class InventoryServiceIT {
         assertThat(pools()).isEqualTo(before);
     }
 
+    // --- closePools (T027) -------------------------------------------------------------------------------------------
+
+    @Test
+    void closePoolsClosesOnlyTheListedPoolsOfThatSourceTypeAndKeepsEveryCounter() {
+        long cat1 = inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 1L, 10)).id();
+        long cat2 = inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 2L, 20)).id();
+        long cat3 = inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 3L, 30)).id();
+        long product1 = inventoryService.createPool(new NewInventoryPool(InventorySourceType.SALE_PRODUCT, 1L, 5)).id();
+        // Simulate earlier holds and sales (T031 will make these moves) so "counters unchanged" is meaningful.
+        jdbcTemplate.update("""
+                UPDATE inventory_pools SET available_quantity = 4, held_quantity = 3, sold_quantity = 3 WHERE id = ?""",
+                cat1);
+
+        assertThat(inventoryService.closePools(InventorySourceType.TICKET_CATEGORY, List.of(1L, 2L))).isEqualTo(2);
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT CONCAT(id, ' ', status, ' ', total_quantity, '/', available_quantity, '/', held_quantity, '/',
+                              sold_quantity) FROM inventory_pools ORDER BY id""", String.class))
+                .containsExactly(cat1 + " CLOSED 10/4/3/3", cat2 + " CLOSED 20/20/0/0", cat3 + " ACTIVE 30/30/0/0",
+                        product1 + " ACTIVE 5/5/0/0");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM inventory_pools WHERE updated_at < created_at", Long.class)).isZero();
+    }
+
+    @Test
+    void closingAMissingOrAlreadyClosedPoolFailsAndRollsBackTheOthersClosedInTheSameTransaction() {
+        inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 1L, 10));
+        inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 2L, 20));
+        jdbcTemplate.update("UPDATE inventory_pools SET status = 'CLOSED' WHERE source_id = 2");
+        List<Map<String, Object>> before = pools();
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+
+        for (List<Long> ids : List.of(List.of(1L, 2L), List.of(1L, 99L))) {
+            assertThatThrownBy(() -> tx.executeWithoutResult(
+                    status -> inventoryService.closePools(InventorySourceType.TICKET_CATEGORY, ids)))
+                    .isInstanceOf(IllegalStateException.class);
+            // The UPDATE did close pool 1 before the count check failed; the rollback undid it.
+            assertThat(pools()).isEqualTo(before);
+        }
+    }
+
     /**
      * Creates {@link #HOODIE} in a transaction that stays open; starts a second creation of the same source (quantity
      * 25) and waits until it is blocked on the unique key; then commits ({@code commitFirst}) or rolls back the first.

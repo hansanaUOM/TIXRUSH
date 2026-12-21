@@ -3,6 +3,7 @@ package com.tixrush.tixrush_backend.inventory.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -13,6 +14,9 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -96,6 +100,47 @@ class InventoryServiceTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessage("sellableQuantity must be positive");
 
         verify(repository, never()).saveAndFlush(any());
+    }
+
+    // --- closePools (T027) -------------------------------------------------------------------------------------------
+
+    @Test
+    void closePoolsIssuesOneConditionalUpdateForTheDistinctIdsOfOneSourceType() {
+        given(repository.closeActivePools(any(), anyCollection(), any(), any(), any())).willReturn(2);
+
+        int closed = service.closePools(InventorySourceType.TICKET_CATEGORY, List.of(11L, 12L, 11L));
+
+        assertThat(closed).isEqualTo(2);
+        verify(repository).closeActivePools(InventorySourceType.TICKET_CATEGORY, Set.of(11L, 12L),
+                Instant.parse("2026-12-21T09:00:00Z"), InventoryPoolStatus.ACTIVE, InventoryPoolStatus.CLOSED);
+        verifyNoMoreInteractions(repository);
+    }
+
+    @Test
+    void closePoolsWithNoIdsDoesNothing() {
+        assertThat(service.closePools(InventorySourceType.SALE_PRODUCT, List.of())).isZero();
+        verifyNoMoreInteractions(repository);
+    }
+
+    @Test
+    void closePoolsFailsLoudlyWhenAPoolIsMissingOrAlreadyClosed() {
+        given(repository.closeActivePools(any(), anyCollection(), any(), any(), any())).willReturn(1);
+
+        assertThatThrownBy(() -> service.closePools(InventorySourceType.TICKET_CATEGORY, List.of(11L, 12L)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Expected 2 ACTIVE inventory pools of TICKET_CATEGORY but closed 1");
+    }
+
+    @Test
+    void closePoolsRejectsInvalidArguments() {
+        assertThatThrownBy(() -> service.closePools(null, List.of(1L))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.closePools(InventorySourceType.SALE_PRODUCT, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.closePools(InventorySourceType.SALE_PRODUCT, List.of(1L, 0L)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.closePools(InventorySourceType.SALE_PRODUCT, Arrays.asList(1L, null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoMoreInteractions(repository);
     }
 
     private static DataIntegrityViolationException duplicate(String mysqlMessage) {

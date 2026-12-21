@@ -2,6 +2,10 @@ package com.tixrush.tixrush_backend.inventory.application;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,13 +14,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.tixrush.tixrush_backend.inventory.domain.InventoryPool;
+import com.tixrush.tixrush_backend.inventory.domain.InventoryPoolStatus;
+import com.tixrush.tixrush_backend.inventory.domain.InventorySourceType;
 import com.tixrush.tixrush_backend.inventory.infrastructure.InventoryPoolRepository;
 import com.tixrush.tixrush_backend.shared.persistence.UniqueConstraintViolations;
 
 /**
  * The inventory module's public application contract (decision D-03): other modules provision and (from T031) move
- * stock only through this service, never through {@link InventoryPoolRepository}. T026 provides pool creation; the
- * hold, release and confirm operations (single conditional {@code UPDATE}s, decision D-13) are added by T031.
+ * stock only through this service, never through {@link InventoryPoolRepository}. T026 provides pool creation, T027
+ * pool closing ({@link #closePools}); the hold, release and confirm operations (single conditional {@code UPDATE}s, decision D-13) are added by T031.
  */
 @Service
 public class InventoryService {
@@ -67,5 +73,54 @@ public class InventoryService {
         log.info("Inventory pool id={} created for {} id={} with total quantity {}", pool.getId(),
                 pool.getSourceType(), pool.getSourceId(), pool.getTotalQuantity());
         return InventoryPoolDetails.from(pool);
+    }
+
+    /**
+     * Closes the ACTIVE pools of the given catalogue items of one source type: status ACTIVE → CLOSED, so no new holds
+     * can be taken (T031 holds require {@code status = 'ACTIVE'}). The counters, existing holds and sales are not
+     * changed and nothing is deleted. Called by the catalog module when a published event (T027) or flash sale (T028)
+     * is cancelled.
+     *
+     * <p>One conditional {@code UPDATE} restricted to {@code sourceType}, so pools of the other source type that share a
+     * numeric id are never touched. Transactional: joins the caller's cancellation transaction ({@code REQUIRED}).
+     *
+     * <p>Every listed item must have exactly one ACTIVE pool: a published item always has one, so a missing or
+     * already-closed pool means the data is inconsistent. That is not concealed: an {@link IllegalStateException}
+     * (a server error, {@code 500 INTERNAL_ERROR} to clients) is thrown after the statement ran, which rolls back the
+     * whole caller transaction, including the pools this statement already closed and the status change.
+     *
+     * @param sourceType the kind of the items; not {@code null}
+     * @param sourceIds  the items' ids (positive; duplicates are ignored); empty → nothing to do
+     * @return the number of pools closed (the number of distinct ids)
+     * @throws IllegalArgumentException for a missing source type or ids, or a non-positive id
+     * @throws IllegalStateException    if any listed item has no ACTIVE pool
+     */
+    @Transactional
+    public int closePools(InventorySourceType sourceType, Collection<Long> sourceIds) {
+        if (sourceType == null) {
+            throw new IllegalArgumentException("sourceType must not be null");
+        }
+        if (sourceIds == null) {
+            throw new IllegalArgumentException("sourceIds must not be null");
+        }
+        Set<Long> ids = new LinkedHashSet<>();
+        for (Long id : sourceIds) {
+            if (id == null || id <= 0) {
+                throw new IllegalArgumentException("sourceIds must be positive");
+            }
+            ids.add(id);
+        }
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        int closed = poolRepository.closeActivePools(sourceType, ids,
+                Instant.now(clock).truncatedTo(ChronoUnit.MICROS), InventoryPoolStatus.ACTIVE,
+                InventoryPoolStatus.CLOSED);
+        if (closed != ids.size()) {
+            throw new IllegalStateException("Expected " + ids.size() + " ACTIVE inventory pools of " + sourceType
+                    + " but closed " + closed + "; a pool is missing or already closed");
+        }
+        log.info("Closed {} inventory pools of {} ids={}", closed, sourceType, ids);
+        return closed;
     }
 }
