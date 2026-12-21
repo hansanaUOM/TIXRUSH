@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T027).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T028).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T027)
+### Current implementation state (T028)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -24,9 +24,9 @@ concrete reason (SRS §6.4–6.5).
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024), `inventory_pools` (`V5`, T026) | Later module tables (reservations T034, ...) |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025, `EventLifecycleService` T027), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025, event publish/cancel T027). See §8 | Flash-sale publish/cancel (T028), public browsing (T029/T030) |
-| `inventory`: `domain` (`InventoryPool`, `InventorySourceType`, `InventoryPoolStatus`), `infrastructure` (`InventoryPoolRepository`), `application` (`InventoryService.createPool` T026, `InventoryService.closePools` T027, `NewInventoryPool`, `InventoryPoolDetails`, `InventoryPoolAlreadyExistsException`); internal only, no endpoint; called by event publish/cancel (T027). See §10 | Flash-sale pools (T028), hold/release/confirm (T031) |
-| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025), event publish/cancel (T027) | Flash-sale publish/cancel (T028), the public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025, `EventLifecycleService` T027, `FlashSaleLifecycleService` T028), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025, event publish/cancel T027, flash-sale publish/cancel T028). See §8 | Public browsing (T029/T030) |
+| `inventory`: `domain` (`InventoryPool`, `InventorySourceType`, `InventoryPoolStatus`), `infrastructure` (`InventoryPoolRepository`), `application` (`InventoryService.createPool` T026, `InventoryService.closePools` T027, `NewInventoryPool`, `InventoryPoolDetails`, `InventoryPoolAlreadyExistsException`); internal only, no endpoint; called by event (T027) and flash-sale (T028) publish/cancel. See §10 | hold/release/confirm (T031) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025), event publish/cancel (T027), flash-sale publish/cancel (T028) | The public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
 
 `identity`, `catalog` and `inventory` have code; all other modules are still package skeletons.
 
@@ -792,6 +792,36 @@ pools from the committed values. Never CANCELLED with ACTIVE pools, never PUBLIS
 Tests: `EventLifecycleTest`, `EventLifecycleServiceTest`, `OrganiserEventLifecycleControllerTest`, and against MySQL
 `EventLifecycleApiIT` (incl. the publish and cancel rollback cases) and `EventLifecycleConcurrencyIT`.
 
+### 8.6 Flash-sale publish and cancel (T028)
+
+The flash-sale mirror of §8.5, with the same structure and guarantees:
+`catalog.api.OrganiserFlashSaleLifecycleController` → `catalog.application.FlashSaleLifecycleService` →
+`FlashSale.publish` / `FlashSale.cancel` and `InventoryService` with `InventorySourceType.SALE_PRODUCT`.
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/organiser/flash-sales/{id}/publish` | `200` flash sale with `status: PUBLISHED`; one ACTIVE `SALE_PRODUCT` pool per product (total = available = sellable quantity). `404` missing/foreign (identical, "Flash sale not found."); `409 INVALID_STATE_TRANSITION` not a draft; `400 INVALID_SALE_CONFIGURATION` no product, or the sale end is not after now |
+| `POST /api/v1/organiser/flash-sales/{id}/cancel` | `200` with `status: CANCELLED`; a published flash sale's product pools CLOSED (counters unchanged). `404` as above; `409` already cancelled |
+
+- **Rules.** Identical to events (plan §4.4, Q-07): DRAFT → PUBLISHED → CANCELLED and DRAFT → CANCELLED; CANCELLED is
+  final; published flash sales and their products are frozen. The publish-time schedule check is one shared rule,
+  `CatalogRules.requirePublishableSaleWindow` (consistent window, end strictly after now; a running sale may be
+  published), used by both `Event.publish` and `FlashSale.publish`.
+- **One transaction.** `FlashSaleRepository.findByIdAndOrganiserIdForUpdate` (the lock T025's flash-sale edits/deletion
+  and every product create/update/delete take first) → products read under the lock → transition → flush →
+  `createPool(SALE_PRODUCT, productId, sellableQuantity)` per product, or `closePools(SALE_PRODUCT, productIds)` when
+  a PUBLISHED flash sale is cancelled (a draft has no pools). Inventory joins the transaction (`REQUIRED`) and its
+  exceptions are never caught, so a duplicate or inconsistent pool rolls back the status change and every pool change.
+- **Type scoping.** `closePools` filters on `source_type = 'SALE_PRODUCT'`, so a ticket category that happens to have
+  the same numeric id as a product keeps its ACTIVE pool (tested).
+- **Concurrency** (`FlashSaleLifecycleConcurrencyIT`, deterministic): double publish → one 409, pools once; cancel
+  behind publish → all pools CLOSED; publish behind cancel → 409, no pools; product create/update/delete behind
+  publish → 409, nothing changed; publish behind product changes → pools from the committed products.
+
+Tests: `FlashSaleLifecycleTest`, `FlashSaleLifecycleServiceTest`, `OrganiserFlashSaleLifecycleControllerTest`, and
+against MySQL `FlashSaleLifecycleApiIT` (incl. the publish and cancel rollback cases) and
+`FlashSaleLifecycleConcurrencyIT`.
+
 ## 9. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
@@ -899,13 +929,13 @@ edited, its `sellable_quantity` is configuration, not stock.
   = 'ACTIVE'` (`InventoryPoolRepository.closeActivePools`), restricted to one source type, never touching the counters
   and deleting nothing. Every listed item must have had an ACTIVE pool; if fewer rows changed, an
   `IllegalStateException` reports the inconsistency and rolls back the caller's transaction. Also `REQUIRED`. Used by
-  event cancellation (§8.5) and, with `SALE_PRODUCT`, by T028.
+  event cancellation (§8.5) and, with `SALE_PRODUCT`, by flash-sale cancellation (§8.6).
 - **Duplicates.** The unique key is the authority; there is no read-before-insert check (it could not stop a race).
   A second insert for the same source waits for the first transaction's uncommitted row and fails with MySQL 1062 once
   it commits (or succeeds if it rolls back). Exactly a violation of `uk_inventory_pools_source` becomes
   `InventoryPoolAlreadyExistsException` (a `ConflictException`, existing code `409 INVALID_STATE_TRANSITION`: a pool
   exists only for a published item); other integrity failures are rethrown unchanged. Either way the caller's
-  transaction is rolled back. T027/T028 change the sale's status with a conditional update first, so this is a backstop.
+  transaction is rolled back. T027/T028 check and change the sale's status under its row lock first, so this is a backstop.
 
 ```mermaid
 sequenceDiagram

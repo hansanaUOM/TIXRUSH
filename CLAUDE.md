@@ -145,6 +145,17 @@ responsibility**).
 - Background jobs must be idempotent and safe under retries, duplicate execution, concurrent instances and restarts
   (claim work with conditional updates or `SELECT ... FOR UPDATE SKIP LOCKED`).
 
+### Migration safety (applied migrations are immutable)
+- Before modifying an existing Flyway migration, check whether it has already been applied to **either**
+  `tixrush_db` or `tixrush_test_db` (read-only: `SELECT version, checksum FROM flyway_schema_history`). The developer's
+  backend applies migrations to `tixrush_db` whenever it starts, so a migration can be applied there mid-task.
+- A migration applied to any database must never be edited, even if the other database has not applied it yet.
+- If a schema correction is needed after a migration has been applied anywhere, create a new forward-only migration.
+- Never modify Flyway history, run Flyway `repair` or any other migration-repair command, or drop tables to work
+  around a checksum mismatch in either database without explicit user authorisation for that specific action.
+- The existing database safety rules still apply: `tixrush_db` is never used for task verification or demo-data
+  creation (use `tixrush_test_db`).
+
 ### Testing and verification
 - Add automated tests appropriate to every task. Plan tests alongside implementation.
 - Use real MySQL integration tests (`*IT`, local `tixrush_test_db`) when transaction, constraint or concurrency

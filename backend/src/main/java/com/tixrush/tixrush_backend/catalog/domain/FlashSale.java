@@ -1,6 +1,7 @@
 package com.tixrush.tixrush_backend.catalog.domain;
 
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireNonNull;
+import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requirePublishableSaleWindow;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireSaleWindow;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireText;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.toStoredPrecision;
@@ -37,7 +38,8 @@ import com.tixrush.tixrush_backend.shared.error.ErrorCode;
  *
  * <p>The organiser is referenced by id only (decision D-03; foreign key {@code fk_flash_sales_organiser}); it never
  * changes. A new flash sale is always {@link FlashSaleStatus#DRAFT}; only a draft can be edited ({@link #updateDraft},
- * T025). The publish/cancel transitions are added by T028. Times are UTC instants
+ * T025). The only status changes are {@link #publish} (DRAFT → PUBLISHED) and {@link #cancel} (DRAFT/PUBLISHED →
+ * CANCELLED), T028; there is no general status setter. Times are UTC instants
  * truncated to microseconds; "now" comes from the injected {@link java.time.Clock} (decision D-11). Never exposed
  * through the API (decision D-04).
  */
@@ -53,6 +55,10 @@ public class FlashSale {
 
     static final String SALE_WINDOW_DETAIL = CatalogRules.SALE_WINDOW_DETAIL;
     static final String NOT_DRAFT_DETAIL = "Only draft flash sales can be edited.";
+    static final String PUBLISH_NOT_DRAFT_DETAIL = "Only draft flash sales can be published.";
+    static final String NO_PRODUCTS_DETAIL = "Add at least one product before publishing the flash sale.";
+    static final String SALE_ALREADY_ENDED_DETAIL = CatalogRules.SALE_ALREADY_ENDED_DETAIL;
+    static final String ALREADY_CANCELLED_DETAIL = "This flash sale is already cancelled.";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -145,6 +151,63 @@ public class FlashSale {
         if (status != FlashSaleStatus.DRAFT) {
             throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, NOT_DRAFT_DETAIL);
         }
+    }
+
+    /**
+     * DRAFT → PUBLISHED (T028), the flash-sale counterpart of {@link Event#publish}. Checked in this order: the flash
+     * sale is a draft ({@code 409}); it has at least one product; its sale window is consistent and ends strictly after
+     * {@code now} (the sale may already have started). The caller must hold the row lock, count the products under it
+     * and create their inventory pools in the same transaction ({@code FlashSaleLifecycleService}).
+     *
+     * @param productCount number of the flash sale's products, read under the row lock
+     * @param now          current time from the injected UTC {@code Clock}; not before {@link #getCreatedAt()}
+     * @throws ConflictException        {@code INVALID_STATE_TRANSITION} if the flash sale is not a draft
+     * @throws BusinessException        {@code INVALID_SALE_CONFIGURATION} if there is no product, the sale window is
+     *                                  inconsistent or the sale has already ended
+     * @throws IllegalArgumentException for a negative count or an invalid {@code now}
+     */
+    public void publish(int productCount, Instant now) {
+        if (productCount < 0) {
+            throw new IllegalArgumentException("productCount must not be negative");
+        }
+        Instant at = transitionTime(now);
+        if (status != FlashSaleStatus.DRAFT) {
+            throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, PUBLISH_NOT_DRAFT_DETAIL);
+        }
+        if (productCount == 0) {
+            throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, NO_PRODUCTS_DETAIL);
+        }
+        requirePublishableSaleWindow(saleStartsAt, saleEndsAt, at);
+        this.status = FlashSaleStatus.PUBLISHED;
+        this.updatedAt = at;
+    }
+
+    /**
+     * DRAFT or PUBLISHED → CANCELLED (T028), as {@link Event#cancel}: allowed whatever has been sold (Q-07); nothing is
+     * refunded and reservations/orders are not touched. The caller must hold the row lock and close the products'
+     * pools in the same transaction if the flash sale was published.
+     *
+     * @param now current time from the injected UTC {@code Clock}; not before {@link #getCreatedAt()}
+     * @return the status before, so the caller knows whether pools exist to close
+     * @throws ConflictException {@code INVALID_STATE_TRANSITION} if the flash sale is already cancelled
+     */
+    public FlashSaleStatus cancel(Instant now) {
+        Instant at = transitionTime(now);
+        if (status == FlashSaleStatus.CANCELLED) {
+            throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, ALREADY_CANCELLED_DETAIL);
+        }
+        FlashSaleStatus previous = status;
+        this.status = FlashSaleStatus.CANCELLED;
+        this.updatedAt = at;
+        return previous;
+    }
+
+    private Instant transitionTime(Instant now) {
+        Instant at = toStoredPrecision(requireNonNull(now, "now"));
+        if (at.isBefore(createdAt)) {
+            throw new IllegalArgumentException("now must not be before createdAt");
+        }
+        return at;
     }
 
     private void apply(Details details, Instant updated) {

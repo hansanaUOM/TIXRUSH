@@ -1,6 +1,7 @@
 package com.tixrush.tixrush_backend.catalog.domain;
 
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireNonNull;
+import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requirePublishableSaleWindow;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireSaleWindow;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.requireText;
 import static com.tixrush.tixrush_backend.catalog.domain.CatalogRules.toStoredPrecision;
@@ -67,8 +68,7 @@ public class Event {
     static final String NOT_DRAFT_DETAIL = "Only draft events can be edited.";
     static final String PUBLISH_NOT_DRAFT_DETAIL = "Only draft events can be published.";
     static final String NO_TICKET_CATEGORIES_DETAIL = "Add at least one ticket category before publishing the event.";
-    static final String SALE_ALREADY_ENDED_DETAIL = "The sale has already ended (saleEndsAt must be in the future to "
-            + "publish).";
+    static final String SALE_ALREADY_ENDED_DETAIL = CatalogRules.SALE_ALREADY_ENDED_DETAIL;
     static final String ALREADY_CANCELLED_DETAIL = "This event is already cancelled.";
 
     @Id
@@ -196,10 +196,7 @@ public class Event {
         if (ticketCategoryCount == 0) {
             throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, NO_TICKET_CATEGORIES_DETAIL);
         }
-        requireSaleWindow(saleStartsAt, saleEndsAt);
-        if (!saleEndsAt.isAfter(at)) {
-            throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, SALE_ALREADY_ENDED_DETAIL);
-        }
+        requirePublishableSaleWindow(saleStartsAt, saleEndsAt, at);
         this.status = EventStatus.PUBLISHED;
         this.updatedAt = at;
     }

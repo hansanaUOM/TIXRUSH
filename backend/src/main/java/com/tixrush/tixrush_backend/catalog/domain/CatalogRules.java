@@ -73,6 +73,23 @@ final class CatalogRules {
         }
     }
 
+    /** Problem detail of publishing a sale whose end is not in the future (events and flash sales, T027/T028). */
+    static final String SALE_ALREADY_ENDED_DETAIL = "The sale has already ended (saleEndsAt must be in the future to "
+            + "publish).";
+
+    /**
+     * The publish-time schedule rule shared by events (T027) and flash sales (T028): the stored window is still
+     * consistent and the sale ends strictly after {@code now}. A sale that has already started may be published.
+     *
+     * @throws BusinessException {@code INVALID_SALE_CONFIGURATION} (400) otherwise
+     */
+    static void requirePublishableSaleWindow(Instant saleStartsAt, Instant saleEndsAt, Instant now) {
+        requireSaleWindow(saleStartsAt, saleEndsAt);
+        if (!saleEndsAt.isAfter(now)) {
+            throw new BusinessException(ErrorCode.INVALID_SALE_CONFIGURATION, SALE_ALREADY_ENDED_DETAIL);
+        }
+    }
+
     /**
      * A price that is non-negative, has at most {@value #PRICE_SCALE} meaningful decimal places and fits
      * {@code DECIMAL(12,2)}; returned with scale exactly {@value #PRICE_SCALE}, as stored. A value with more decimal
