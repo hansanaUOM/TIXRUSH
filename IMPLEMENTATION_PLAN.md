@@ -129,7 +129,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | catalog | `ticket_categories` | `event_id` FK events (`fk_ticket_categories_event`, no cascade), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, UNIQUE(event_id, name) (`uk_ticket_categories_event_name`: case-insensitive, accent-sensitive; also the event lookup/FK index), `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V3) | T021 |
 | catalog | `flash_sales` | `organiser_id` BIGINT FK users (`fk_flash_sales_organiser`, no cascade; INDEX `idx_flash_sales_organiser_id`; entity maps only the id, D-03, Q-05), `title` VARCHAR(200) non-blank, `description` TEXT NULL (non-blank, ≤ 5000 chars when present), `sale_starts_at`/`sale_ends_at`/`created_at`/`updated_at` DATETIME(6) UTC, `status` (DRAFT/PUBLISHED/CANCELLED) `ascii_bin` + binary-exact CHECK, CHECK `sale_ends_at > sale_starts_at` (`ck_flash_sales_sale_window`), CHECK `updated_at >= created_at` (implemented, V4) | T024 |
 | catalog | `sale_products` | `flash_sale_id` FK flash_sales (`fk_sale_products_flash_sale`, no cascade; INDEX `idx_sale_products_flash_sale_id`), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs; **not unique** per flash sale, T024 decision), `description` TEXT NULL (non-blank, ≤ 5000 when present), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V4) | T024 |
-| inventory | `inventory_pools` | `source_type` (TICKET_CATEGORY/SALE_PRODUCT), `source_id`, UNIQUE(source_type, source_id), `total/available/held/sold_quantity`, `status` (ACTIVE/CLOSED), CHECKs per D-12 | T026 |
+| inventory | `inventory_pools` | `source_type` VARCHAR(20) `ascii_bin` (TICKET_CATEGORY/SALE_PRODUCT) + `source_id` BIGINT > 0 = polymorphic source (`ticket_categories.id` or `sale_products.id`; **no FK**, one FK cannot reference two tables), UNIQUE(source_type, source_id) (`uk_inventory_pools_source`; `source_id` alone not unique), `total/available/held/sold_quantity` INT with CHECKs `>= 0` and `available + held + sold = total` (`ck_inventory_pools_quantities_balance`), `status` (ACTIVE/CLOSED) `ascii_bin` + binary-exact CHECK, `created_at`/`updated_at` DATETIME(6) UTC + CHECK; no other index (implemented, V5) | T026 |
 | reservation | `reservations` | `user_id`, `inventory_pool_id`, `quantity`, `unit_price`, `total_amount`, `status`, `expires_at`, `payment_deadline`, `idempotency_key`, `request_fingerprint`, `payment_attempts`, `version`, UNIQUE(user_id, idempotency_key), INDEX(status, expires_at) | T034 |
 | reservation | `customer_pool_usage` | PK(user_id, inventory_pool_id), `active_quantity` ≥ 0 | T036 |
 | shared/outbox | `outbox_events` | `aggregate_type`, `aggregate_id`, `event_type`, `payload` JSON, `created_at`, `published_at`, `attempts`, `next_attempt_at`, INDEX(published_at, next_attempt_at) | T043 |
@@ -339,7 +339,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T023 | Ticket category management API | Must | COMPLETED |
 | T024 | Flash sales and sale products schema | Must | COMPLETED |
 | T025 | Organiser flash-sale draft API | Must | COMPLETED |
-| T026 | Inventory pool schema with invariant constraints | Must | NOT STARTED |
+| T026 | Inventory pool schema with invariant constraints | Must | COMPLETED |
 | T027 | Publish and cancel events | Must | NOT STARTED |
 | T028 | Publish and cancel flash sales | Must | NOT STARTED |
 | T029 | Public event catalogue API | Must | NOT STARTED |
@@ -1648,7 +1648,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     `tixrush_test_db` (see the task report); the next `.\mvnw.cmd verify` removes them (`DatabaseCleaner`).
 
 #### T026 — Inventory pool schema with invariant constraints
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T021, T024
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T021, T024
 - **Objective:** DB-enforced inventory invariant (D-12).
 - **Scope:** `V5__create_inventory_pools.sql` with CHECKs (`available >= 0`, `held >= 0`, `sold >= 0`,
   `available + held + sold = total`), UNIQUE(source_type, source_id); `InventoryPool` entity (read model) +
@@ -1657,12 +1657,54 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Automated verification:** ITs executing violating `UPDATE`s via `JdbcTemplate` and asserting failure.
 - **Manual verification:** Not applicable — verified through MySQL integration tests.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Migration** `V5__create_inventory_pools.sql` creates only `inventory_pools` (see §4.1 row): `id` BIGINT,
+    `source_type` + `source_id` (polymorphic source, no FK — documented in the migration and `docs/architecture.md`
+    §10), the four INT counters, `status`, `created_at`/`updated_at`. Constraints: `uk_inventory_pools_source`
+    UNIQUE(source_type, source_id); CHECKs `ck_inventory_pools_total_non_negative`, `..._available_non_negative`,
+    `..._held_non_negative`, `..._sold_non_negative`, `ck_inventory_pools_quantities_balance` (`available + held + sold
+    = total`), `ck_inventory_pools_status` and `ck_inventory_pools_source_type` (`CAST(... AS BINARY) IN (...)`, so
+    padded or lower-case values fail, as V4), `ck_inventory_pools_source_id_positive`,
+    `ck_inventory_pools_updated_not_before_created`. No index besides PK and the unique key (which serves the lookup by
+    source); pools are otherwise accessed by id. The schema allows `total_quantity = 0`; positive initial quantities
+    are the service's rule.
+  - **Domain** (`inventory.domain`): `InventorySourceType`, `InventoryPoolStatus`, `InventoryPool` (constructor
+    provisions `ACTIVE`, total = available = sellable quantity, held = sold = 0; source id and quantity positive →
+    `IllegalArgumentException` otherwise). No mutators and the counters are mapped `updatable = false`: counters change
+    only through T031's conditional `UPDATE`s (D-13). **Persistence:** `inventory.infrastructure.InventoryPoolRepository`
+    (`findById`, `findBySourceTypeAndSourceId`, `saveAndFlush`; `SOURCE_UNIQUE_CONSTRAINT`).
+  - **Service contract** (`inventory.application`): `InventoryService.createPool(NewInventoryPool(sourceType,
+    sourceId, sellableQuantity))` → `InventoryPoolDetails`; `@Transactional` (REQUIRED: joins T027/T028's publish
+    transaction, so a failure leaves no partial pools). No read-before-insert: the unique key decides, also under a
+    race; exactly a `uk_inventory_pools_source` violation → `InventoryPoolAlreadyExistsException` (subclass of
+    `ConflictException`, existing code `409 INVALID_STATE_TRANSITION`, detail "Inventory has already been provisioned
+    for this item."; no new error code), other integrity failures rethrown. `inventory` depends only on `shared`
+    (reuses `shared.persistence.UniqueConstraintViolations`); catalog will call the service with plain values (D-03).
+    T031 adds hold/release/confirm to the same `InventoryService`.
+  - **Tests:** unit `InventoryPoolTest` (19), `InventoryServiceTest` (4), `InventoryMigrationScriptTest` (3: V5 only
+    creates its table, no FK, CHECK values = enum names); MySQL `InventorySchemaIT` (6: Flyway V1–V5, Hibernate
+    validation, column types, exactly PK + unique key, no FK, all 9 CHECKs enforced), `InventoryPoolRepositoryIT` (51:
+    save/find, same id for both source types, duplicate source rejected by the repository, by SQL `INSERT` and by an
+    `UPDATE` of `source_type`; **24 direct `UPDATE`s via `JdbcTemplate`** each breaking one CHECK — negative available /
+    held / sold, unbalanced sums (oversell, lost unit, unit from nothing, total changed), negative total (necessarily
+    breaks two CHECKs; either is accepted), invalid/padded/lower-case status and source type, non-positive source id,
+    `updated_at < created_at` — each rejected with MySQL 3819 naming the constraint and the row unchanged; a multi-row
+    update rejected as a whole; legitimate hold/release/confirm/close moves accepted; violating `INSERT`s; NOT NULL),
+    `InventoryServiceIT` (7: stored values, both source types, duplicate → exception and first pool unchanged,
+    deterministic race — the second insert waits on the first's uncommitted unique key (processlist, no sleeps) and
+    fails after commit / succeeds after rollback, pools roll back with the caller's transaction, a duplicate inside a
+    caller's transaction makes it rollback-only).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 677 tests, Failsafe 312 tests, 0 failures,
+    errors or skipped. Manual verification NOT APPLICABLE (no endpoint); no demo records created. No env var,
+    dependency, error code or security change; V1–V4 unchanged.
 
 #### T027 — Publish and cancel events
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T023, T026
 - **Objective:** Event lifecycle with inventory provisioning (§4.4, FR-05/09).
 - **Scope:** `POST /organiser/events/{id}/publish` (validates: ≥1 category, sale window valid and ending in the future;
-  conditional DRAFT→PUBLISHED; creates one pool per category in the same transaction);
+  conditional DRAFT→PUBLISHED; creates one pool per category in the same transaction — via T026's
+  `InventoryService.createPool(NewInventoryPool(TICKET_CATEGORY, categoryId, sellableQuantity))`, which joins the
+  transaction and throws `InventoryPoolAlreadyExistsException` (409) on a duplicate);
   `POST /organiser/events/{id}/cancel` (PUBLISHED/DRAFT→CANCELLED; pools CLOSED). Resolve Q-07.
 - **Acceptance criteria:** Double publish → 409; publishing creates pools with `available = total = sellable_quantity`;
   failure mid-way leaves no partial pools (transaction).
@@ -2495,3 +2537,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-21 | T023 COMPLETED: ticket-category create/update/delete under `/api/v1/organiser/events/{eventId}/ticket-categories`, event detail includes `ticketCategories`; category mutations lock the owned parent event (T022's `findByIdAndOrganiserIdForUpdate`); `Event.requireDraft`, `TicketCategory.update`. **§5.1:** new code `DUPLICATE_TICKET_CATEGORY_NAME` (409). New `shared.persistence.UniqueConstraintViolations`. Jackson `accept-float-as-int=false` (fractional numbers for integer fields → 400). No migration, env var or dependency change; no decisions changed. |
 | 2026-12-21 | T024 COMPLETED: `V4__create_flash_sales_and_sale_products.sql`, `FlashSale`/`FlashSaleStatus`/`SaleProduct`, `FlashSaleRepository`/`SaleProductRepository`; §4.1 rows refined. **Q-05 resolved** (organiser-owned, id only, D-03). Decision: sale-product names are not unique within a flash sale (SRS establishes no such rule). Sale-window and price rules shared in `CatalogRules`. Finding: `ascii_bin` pads spaces, so V4's status CHECK compares binary values (V3's `ck_events_status` gap recorded, unchanged). No env var or dependency change; no decisions changed. |
 | 2026-12-21 | T025 COMPLETED: organiser flash-sale draft API (`POST/GET /api/v1/organiser/flash-sales`, `GET/PUT/DELETE /api/v1/organiser/flash-sales/{id}`) and products (`POST/PUT/DELETE .../flash-sales/{flashSaleId}/products[/{productId}]`); detail includes `products`; owner-scoped 404s; flash-sale edits/deletion and product mutations lock the owned flash sale (T024's `findByIdAndOrganiserIdForUpdate`); `FlashSale.updateDraft`, `SaleProduct.update`, `SaleProductRepository.deleteByFlashSaleId`; shared `catalog.api.PriceInput`. Note added to T028. CLAUDE.md: new permanent rule "OPTIONAL verification data retention" (requested by the user). No migration, env var, dependency or error-code change; no decisions changed. |
+| 2026-12-21 | T026 COMPLETED: `V5__create_inventory_pools.sql` (polymorphic `(source_type, source_id)` without FK, `uk_inventory_pools_source`, CHECKs for non-negative counters, `available + held + sold = total`, binary-exact status/source type, positive source id, timestamps); `InventoryPool`/`InventorySourceType`/`InventoryPoolStatus`, `InventoryPoolRepository`, `InventoryService.createPool` (duplicate → `InventoryPoolAlreadyExistsException`, existing `409 INVALID_STATE_TRANSITION`); §4.1 row refined; note added to T027. D-12 implemented as written; no decision changed; no env var, dependency or error-code change. |

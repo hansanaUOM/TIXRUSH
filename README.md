@@ -319,7 +319,7 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
   edited migrations with a checksum validation error.
 - **Hibernate only validates** (`spring.jpa.hibernate.ddl-auto=validate`). It checks that entities match the
   Flyway-created tables and never creates or alters anything.
-- **Current state:** four migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
+- **Current state:** five migrations. `V1__baseline.sql` is intentionally comment-only (the migration baseline).
   `V2__create_users.sql` (T013) creates the `users` table: email unique **case-insensitively** in MySQL itself
   (explicit `utf8mb4_0900_as_ci` collation on the column, plus a CHECK that the stored email is lower-case and
   trimmed), CHECK constraints for role and status, and UTC `DATETIME(6)` timestamps.
@@ -330,8 +330,13 @@ Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to 
   `V4__create_flash_sales_and_sale_products.sql` (T024) creates `flash_sales` (organiser-owned: foreign key to `users`,
   status `DRAFT`/`PUBLISHED`/`CANCELLED`, CHECK that the sale ends after it starts) and `sale_products` (foreign key to
   `flash_sales`, optional description, the same `DECIMAL(12,2)` price, quantity and per-user-limit CHECKs as ticket
-  categories; product names are not required to be unique). It only adds tables; existing data is untouched. Further
-  tables arrive with later tasks (inventory pools are created by T026).
+  categories; product names are not required to be unique). It only adds tables; existing data is untouched.
+  `V5__create_inventory_pools.sql` (T026) creates `inventory_pools`, the stock counters of one ticket category or sale
+  product each (`source_type` + `source_id`, unique together; no foreign key, because one column cannot reference two
+  tables). CHECK constraints make MySQL itself enforce `available + held + sold = total` with every counter `>= 0`, so
+  stock cannot be oversold or lost even by a faulty write. Pools are created when an event or flash sale is published
+  (T027/T028), so the table stays empty until then. It only adds a table; existing data is untouched. Further tables
+  arrive with later tasks.
 - Monetary values use `DECIMAL`, and all timestamps are stored in UTC.
 
 ### Checking the migration history
@@ -410,8 +415,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (651 tests at T025), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (651 unit + 248 integration tests at T025) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (677 tests at T026), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (677 unit + 312 integration tests at T026) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -514,7 +519,7 @@ revocation in v1.
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
 | P2 | Authentication and authorisation | Done: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI for local development (T020) done. Phase complete |
-| P3 | Events, ticket categories, flash sales, inventory pools | In progress: events and ticket categories persistence (T021: tables with database constraints, entities, repositories; platform currency `LKR`) done; organiser event draft API (T022: create, list, view and edit own DRAFT events) done; ticket-category management (T023: add, edit and delete categories of own DRAFT events; event detail lists them) done; flash sales and sale products persistence (T024: organiser-owned flash sales and their products, tables with database constraints, entities, repositories) done; organiser flash-sale draft API (T025: create, list, view, edit and delete own DRAFT flash sales; add, edit and delete their products; detail lists them) done. No inventory pools, publishing or public catalogue yet |
+| P3 | Events, ticket categories, flash sales, inventory pools | In progress: events and ticket categories persistence (T021: tables with database constraints, entities, repositories; platform currency `LKR`) done; organiser event draft API (T022: create, list, view and edit own DRAFT events) done; ticket-category management (T023: add, edit and delete categories of own DRAFT events; event detail lists them) done; flash sales and sale products persistence (T024: organiser-owned flash sales and their products, tables with database constraints, entities, repositories) done; organiser flash-sale draft API (T025: create, list, view, edit and delete own DRAFT flash sales; add, edit and delete their products; detail lists them) done; inventory pool schema (T026: `inventory_pools` with the stock invariant enforced by MySQL CHECK constraints, internal pool-creation service; no endpoint) done. No publishing (pools are not created yet) or public catalogue yet |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
 | P6 | Simulated payments, orders, tickets, failure scenarios | Not started |

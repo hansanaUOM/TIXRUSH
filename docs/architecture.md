@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T025).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T026).
 
 ## 1. Style: modular monolith
 
@@ -16,18 +16,19 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T025)
+### Current implementation state (T026)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
-| Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024) | Inventory pools (T026) and later module tables |
+| Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024), `inventory_pools` (`V5`, T026) | Later module tables (reservations T034, ...) |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
 | `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025). See §8 | Publish/cancel (T027/T028), public browsing (T029/T030) |
+| `inventory`: `domain` (`InventoryPool`, `InventorySourceType`, `InventoryPoolStatus`), `infrastructure` (`InventoryPoolRepository`), `application` (`InventoryService.createPool`, `NewInventoryPool`, `InventoryPoolDetails`, `InventoryPoolAlreadyExistsException`); internal only, no endpoint (T026). See §10 | Pool creation on publish and closing on cancel (T027/T028), hold/release/confirm (T031) |
 | Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025) | Publish/cancel (T027/T028), the public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
 
-`identity` and `catalog` have code; all other modules are still package skeletons.
+`identity`, `catalog` and `inventory` have code; all other modules are still package skeletons.
 
 ## 2. Modules
 
@@ -779,3 +780,91 @@ sequenceDiagram
 Background jobs (hold expiry, payment timeout, outbox publisher, admission batches) follow the same
 `application → infrastructure → MySQL` path without the HTTP layers, claim work with conditional updates or
 `SELECT … FOR UPDATE SKIP LOCKED`, and are idempotent (D-18).
+
+
+## 10. Inventory: pools and the stock invariant (T026)
+
+The `inventory` module owns the authoritative stock counters (D-12). Migration `V5__create_inventory_pools.sql` creates
+only the `inventory_pools` table; `InventoryPool` (`inventory.domain`) maps it, `InventoryPoolRepository`
+(`inventory.infrastructure`) persists it, and `InventoryService` (`inventory.application`) is the module's public
+contract. No endpoint: pools are internal and become visible through the public catalogue (T029/T030).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `source_type` | `VARCHAR(20)` `ascii_bin` | `TICKET_CATEGORY` or `SALE_PRODUCT` |
+| `source_id` | `BIGINT` | `ticket_categories.id` or `sale_products.id`, depending on `source_type` |
+| `total_quantity` | `INT` | units the pool will ever sell (the item's `sellable_quantity` at publish time) |
+| `available_quantity` | `INT` | units that can still be held |
+| `held_quantity` | `INT` | units held by active reservations |
+| `sold_quantity` | `INT` | units of confirmed orders |
+| `status` | `VARCHAR(20)` `ascii_bin` | `ACTIVE` (holds allowed) or `CLOSED` (sale cancelled) |
+| `created_at`, `updated_at` | `DATETIME(6)` UTC | as every other table |
+
+**Polymorphic source.** `(source_type, source_id)` identifies the catalogue item; `uk_inventory_pools_source` makes it
+unique, so a ticket category and a sale product each have at most one pool, while ticket category 7 and sale product 7
+each get their own. `source_id` alone is not unique. There is **no foreign key** from `source_id`: an ordinary foreign
+key references exactly one table, and this column points into one of two tables. Consistency comes from the flow
+instead: the catalog module creates the pool for an item it has just locked, in its publish transaction (T027/T028),
+and catalogue items of a published sale are never deleted (deletion is draft-only, T023/T025). Two nullable FK
+columns or one pool table per source were not chosen: every later table (reservations, tickets, customer usage)
+references a single pool id, whatever the item is. Apart from the primary key and the unique key, which also serves the
+lookup by source (`findBySourceTypeAndSourceId`, for the public availability of T029/T030), there are no indexes: pools
+are read and changed by primary key.
+
+**The invariant, enforced by MySQL.** CHECK constraints keep every pool consistent whatever code writes to it:
+
+| Constraint | Rule |
+|---|---|
+| `ck_inventory_pools_total_non_negative`, `..._available_non_negative`, `..._held_non_negative`, `..._sold_non_negative` | each counter `>= 0` |
+| `ck_inventory_pools_quantities_balance` | `available_quantity + held_quantity + sold_quantity = total_quantity` (SRS §4.1) |
+| `ck_inventory_pools_status`, `ck_inventory_pools_source_type` | exact enum names, compared as `BINARY` (no `'ACTIVE '`, no `'active'`) |
+| `ck_inventory_pools_source_id_positive` | `source_id > 0` |
+| `ck_inventory_pools_updated_not_before_created` | `updated_at >= created_at` |
+
+So no unit can be created or lost, and none can be held or sold twice: an oversell (holding more than is available) is
+a negative `available_quantity`, which MySQL rejects with error 3819. These CHECKs are the last line of defence, not
+the allocation mechanism: T031's hold/release/confirm are single conditional `UPDATE`s (`... WHERE available_quantity
+>= :qty`, D-13) with affected-row checks, which never violate them (and a CHECK violation would surface as an
+`UncategorizedSQLException`, §3). The counters are mapped `updatable = false` and the entity has no mutators, so JPA can
+never write them back over a concurrent conditional update.
+
+**Pool creation.** `InventoryService.createPool(NewInventoryPool(sourceType, sourceId, sellableQuantity))` provisions an
+`ACTIVE` pool with `total = available = sellableQuantity` and nothing held or sold, and returns `InventoryPoolDetails`.
+The command carries plain values, so catalog needs no inventory internals and inventory none of catalog's entities
+(D-03); `inventory` stays a leaf that depends only on `shared`. Source id and quantity must be positive
+(`IllegalArgumentException` otherwise: programming errors, as the catalogue item was validated already).
+Pools are provisioned **when an event or flash sale is published** (T027/T028), never for drafts: while a draft is
+edited, its `sellable_quantity` is configuration, not stock.
+
+- **Transactions.** `@Transactional` (`REQUIRED`): it joins the publish transaction, so all pools of a sale are created
+  atomically with its status change and a failure leaves no partial pools; alone it runs in its own transaction.
+- **Duplicates.** The unique key is the authority; there is no read-before-insert check (it could not stop a race).
+  A second insert for the same source waits for the first transaction's uncommitted row and fails with MySQL 1062 once
+  it commits (or succeeds if it rolls back). Exactly a violation of `uk_inventory_pools_source` becomes
+  `InventoryPoolAlreadyExistsException` (a `ConflictException`, existing code `409 INVALID_STATE_TRANSITION`: a pool
+  exists only for a published item); other integrity failures are rethrown unchanged. Either way the caller's
+  transaction is rolled back. T027/T028 change the sale's status with a conditional update first, so this is a backstop.
+
+```mermaid
+sequenceDiagram
+    participant P as Catalog publish (T027/T028)
+    participant I as InventoryService
+    participant D as MySQL
+    P->>D: BEGIN; UPDATE events/flash_sales SET status = 'PUBLISHED' WHERE id = ? AND status = 'DRAFT'
+    loop each ticket category / sale product
+        P->>I: createPool(NewInventoryPool(type, itemId, sellableQuantity))
+        I->>D: INSERT inventory_pools (total = available = qty, held = sold = 0, ACTIVE)
+        D-->>I: id (or 1062 on uk_inventory_pools_source → InventoryPoolAlreadyExistsException, rollback)
+        I-->>P: InventoryPoolDetails
+    end
+    P->>D: COMMIT (status change and all pools together, or nothing)
+```
+
+Tests: `InventoryPoolTest` (initial state, invariant, argument rules, no public mutators, enum names),
+`InventoryServiceTest` (mocked repository: creation, duplicate mapping, other failures rethrown, invalid commands),
+`InventoryMigrationScriptTest` (V5 only creates its table, no FK, CHECK values equal the enum names), and against
+MySQL `InventorySchemaIT` (Flyway V1–V5, Hibernate validation, column types, exactly two indexes, no FK, all CHECKs
+enforced), `InventoryPoolRepositoryIT` (save/find, the same id for both source types, duplicates, and **direct
+`UPDATE`s via `JdbcTemplate` that try to break each CHECK**: each rejected with error 3819 naming the constraint and
+the row unchanged; a multi-row update rejected as a whole; legitimate counter moves accepted) and `InventoryServiceIT`
+(stored values, duplicates, a deterministic race between two creations, rollback with the caller's transaction).
