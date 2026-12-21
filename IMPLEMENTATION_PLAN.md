@@ -189,6 +189,9 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   `POST /auth/register`, `POST /auth/login`. Customer: `/reservations/**`, `/orders/**`, `/tickets/**`, `/users/me`,
   `/sales/**/queue`. Organiser: `/organiser/**`. Admin: `/admin/**`. Provider callback:
   `POST /payments/simulated/callback` (authenticated by HMAC signature, not JWT).
+- Pagination (D-04, since T019): `page` (0-based, default 0, ≥ 0) and `size` (default 20, 1–100); out-of-range →
+  `400 VALIDATION_FAILED`. Response `shared.api.PageResponse` `{content, page, size, totalElements, totalPages}`;
+  filtering and paging in the database, with a deterministic order.
 - Mutating, retry-prone endpoints (`POST /reservations`, `POST /reservations/{id}/checkout`) require an
   `Idempotency-Key` header (UUID recommended).
 - Error codes: the `code` property of every error response, defined in `shared.error.ErrorCode` (the enum holds the
@@ -228,9 +231,9 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
 |---|---|---|---|
 | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | backend | Main database connection (`DB_PASSWORD` has no default) | existing |
 | `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` | backend tests | `tixrush_test_db` connection | T004 |
-| `JWT_SECRET` | backend | HS256 signing key (≥ 32 random bytes, base64) | T016 |
-| `CORS_ALLOWED_ORIGINS` | backend | Comma-separated origins (default `http://localhost:3000`) | T014 |
-| `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account | T018 |
+| `JWT_SECRET` | backend | HS256 signing key: base64 (standard alphabet) of ≥ 32 random bytes. Required, no default: missing/blank/non-base64/short → startup fails with a message naming the variable, never the value. Bound to `tixrush.jwt.secret`; token lifetime is the non-secret `tixrush.jwt.access-token-ttl` (default `PT60M`, max `PT24H`). Tests generate a random key per JVM (`TestJwtSecretInitializer`) | T016 |
+| `CORS_ALLOWED_ORIGINS` | backend | Comma-separated exact browser origins for `/api/**` (default `http://localhost:3000`; entries trimmed; `*`, paths or malformed values fail startup; set-but-empty = no cross-origin access). Bound to `tixrush.cors.allowed-origins` | T014 |
+| `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | backend | Optional first admin account. Both empty (default) = off; only one set, invalid values (registration rules) or an email owned by a non-admin account → startup fails without showing values. Creates one `ADMIN`/`ACTIVE` account only if no admin exists; never modifies an existing one. Bound to `tixrush.identity.admin-bootstrap.email`/`.password`; blanked by the `test` profile | T018 |
 | `PAYMENT_CALLBACK_SECRET` | backend | HMAC key for simulated provider callbacks | T047 |
 | `LOG_STRUCTURED_FORMAT` | backend | Optional JSON console logging (`logstash`, `ecs`, `gelf`); empty = text (default) | T011 |
 | `BACKEND_API_BASE_URL` | frontend (server-only) | Backend base address, e.g. `http://localhost:8080` (no `/api/v1`; the API client appends paths) | T006 |
@@ -269,7 +272,7 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 | Q-01 | Confirm the BFF cookie session (D-07) vs token-in-memory with CORS. | BFF cookie. | T064 |
 | Q-02 | Platform currency (single currency). | `LKR` unless you prefer `USD`; stored as config, displayed with `Intl.NumberFormat`. | T021 |
 | Q-03 | Default hold duration, payment timeout, max payment attempts, max quantity per request. | 10 min, 2 min, 3, 10. | T035 / T046 |
-| Q-04 | Can organisers self-register, or are they created/promoted by an admin? | Admin promotes an existing customer account (T018/T019). | T018 |
+| Q-04 | Can organisers self-register, or are they created/promoted by an admin? | **Resolved (T018):** an admin promotes an existing customer account (`PATCH /api/v1/admin/users/{id}/role`); no organiser self-registration. | T018 |
 | Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | Yes — organisers own both events and flash sales. | T024 |
 | Q-06 | One ticket per unit or one ticket per order? (FR-29 allows either.) | One ticket per unit. | T050 |
 | Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | Allow cancellation; mark sale CANCELLED; refunds out of scope; show orders as "event cancelled". | T027 |
@@ -323,13 +326,13 @@ A task is COMPLETED only when **all** of the following hold:
 | T011 | Correlation IDs and structured logging | Must | COMPLETED |
 | T012 | CI pipeline (GitHub Actions) | Must | COMPLETED |
 | T013 | Users table and persistence | Must | COMPLETED |
-| T014 | Spring Security baseline | Must | NOT STARTED |
-| T015 | Customer registration endpoint | Must | NOT STARTED |
-| T016 | Login and JWT issuance | Must | NOT STARTED |
-| T017 | JWT authentication, roles and `/users/me` | Must | NOT STARTED |
-| T018 | Admin bootstrap and organiser provisioning | Must | NOT STARTED |
-| T019 | Admin user management API | Must | NOT STARTED |
-| T020 | OpenAPI / Swagger UI | Should | NOT STARTED |
+| T014 | Spring Security baseline | Must | COMPLETED |
+| T015 | Customer registration endpoint | Must | COMPLETED |
+| T016 | Login and JWT issuance | Must | COMPLETED |
+| T017 | JWT authentication, roles and `/users/me` | Must | COMPLETED |
+| T018 | Admin bootstrap and organiser provisioning | Must | COMPLETED |
+| T019 | Admin user management API | Must | COMPLETED |
+| T020 | OpenAPI / Swagger UI | Should | COMPLETED |
 | T021 | Events and ticket categories schema | Must | NOT STARTED |
 | T022 | Organiser event draft API | Must | NOT STARTED |
 | T023 | Ticket category management API | Must | NOT STARTED |
@@ -929,7 +932,71 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T014 — Spring Security baseline
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T010, T013
+- **Status:** COMPLETED (2026-12-19) · **Priority:** Must · **Depends on:** T010, T013
+- **Implementation notes (2026-12-19):**
+  - `pom.xml`: `spring-boot-starter-security` and test-scoped `spring-boot-starter-security-test`, no versions
+    (Boot 4.2.1 BOM → `spring-boot-security` 4.2.1, Spring Security **7.2.1**, `spring-security-test` 7.2.1).
+  - Package `shared.security` (cross-cutting; depends on no business module):
+    - `SecurityConfiguration`: one `SecurityFilterChain` bean `apiSecurityFilterChain`. CSRF disabled (reason in the
+      class javadoc and `docs/architecture.md` §6). `STATELESS` sessions, request cache, form login, HTTP Basic and
+      logout disabled. Rules: ERROR dispatches permitted; `GET /actuator/health`; `/api/v1/auth/**` (any method);
+      `GET` only on `/api/v1/events`, `/api/v1/events/**`, `/api/v1/flash-sales`, `/api/v1/flash-sales/**`;
+      `anyRequest().authenticated()`. No role rules (T017). `/actuator/info` now requires authentication.
+    - `ProblemDetailSecurityHandler` (`AuthenticationEntryPoint` + `AccessDeniedHandler`): passes
+      `BusinessException(UNAUTHENTICATED | ACCESS_DENIED)` with a fixed generic detail to Spring MVC's
+      `handlerExceptionResolver`, so `GlobalExceptionHandler` builds the body. The format is identical by
+      construction (`title`, `status`, `detail`, `code`, `correlationId`; `type` omitted as `about:blank`; no
+      `instance`, same as all other errors). The correlation ID is the one `CorrelationIdFilter` stored. 401s add
+      `WWW-Authenticate: Bearer` (RFC 9110). Fallback (status only) if no resolver produced a body.
+    - `CorsProperties` (record, prefix `tixrush.cors`, `@DefaultValue` `http://localhost:3000`; registered by
+      `SecurityConfiguration`, so MVC slice tests that import it work): entries trimmed, scheme/host lower-cased,
+      trailing `/` removed; wildcard, path, query, user-info, non-http(s), blank entry → startup failure (D-25).
+      Empty value = no cross-origin access. Kept in `shared.security` next to its only consumer rather than in
+      `TixrushProperties` (same D-25 pattern as module records).
+    - CORS (`/api/**`): exact origins; methods `GET, HEAD, POST, PUT, PATCH, DELETE`; request headers
+      `Authorization, Content-Type, Accept, X-Correlation-Id, Idempotency-Key`; exposed `X-Correlation-Id, Location`;
+      credentials off; max-age 1 h. Disallowed origins get Spring's plain `403 Invalid CORS request` (not a
+      ProblemDetail).
+    - `PasswordEncoderConfiguration`: `new DelegatingPasswordEncoder("bcrypt", Map.of("bcrypt", new
+      BCryptPasswordEncoder()))`. Output `{bcrypt}$2a$10$…`, always **68** chars (`MAX_ENCODED_LENGTH`), within
+      `User.PASSWORD_HASH_MAX_LENGTH` = 255. Not `PasswordEncoderFactories.createDelegatingPasswordEncoder()`: in
+      7.2.1 that factory also matches `{noop}`, `{MD5}`, `{SHA-1}`, … legacy ids, which TixRush has no use for.
+  - `application.properties`: `tixrush.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:3000}` and
+    `spring.autoconfigure.exclude=org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration`.
+    Boot 4.2's condition (`MissingAlternativeUserDetailsManagerOrUserPropertiesConfigured`) would otherwise create an
+    in-memory user with a generated, logged password. `backend/.env.example` documents `CORS_ALLOWED_ORIGINS`.
+  - `GlobalExceptionHandler`: new `@ExceptionHandler({AccessDeniedException, AuthenticationException})` that rethrows,
+    so security exceptions raised during MVC handling (e.g. T017 method security) reach `ExceptionTranslationFilter`
+    → 401/403 instead of becoming a 500 via the catch-all. Javadoc updated. No other change to error handling.
+  - `CorrelationIdFilter` unchanged: order `HIGHEST_PRECEDENCE + 10`, before the security chain (Boot order -100),
+    one registration (asserted in `SecurityBaselineIT`).
+  - **Findings for later tasks:**
+    - **T015:** BCrypt (Spring Security 7.2) throws `IllegalArgumentException` for passwords **over 72 bytes**. The
+      planned "8–72 chars" validation must also limit UTF-8 bytes (e.g. 42 chars with `é` = 74 bytes is rejected).
+    - **T016/T017:** the resource-server JWT setup must keep `ProblemDetailSecurityHandler` as the entry point
+      (the resource server installs its own `BearerTokenAuthenticationEntryPoint` unless configured). Adding a
+      `JwtDecoder` bean also disables `UserDetailsServiceAutoConfiguration` by itself; the explicit exclusion stays.
+    - **P12:** `/actuator/health/liveness` and `/readiness` sub-paths are *not* public; permit them when deploying
+      with probes.
+    - `@WebMvcTest` slices do not load `@Configuration` classes: an MVC slice test must
+      `@Import(SecurityConfiguration.class)`, otherwise Boot's default security (all requests 401, form login) applies.
+  - Tests changed: `GlobalExceptionHandlerTest` and `CorrelationIdWebTest` now `@Import(SecurityConfiguration.class)`
+    and run as `@WithMockUser` (they test error/correlation handling, not access rules). No assertion was changed or
+    removed.
+  - Tests added: unit — `SecurityConfigurationWebTest` (28), `CorsConfigurationWebTest` (11), `CorsPropertiesTest`
+    (15), `PasswordEncoderConfigurationTest` (7), `identity.domain.PasswordHashColumnFitTest` (2); integration —
+    `SecurityBaselineIT` (5).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **196 unit tests** (was 133);
+    `.\mvnw.cmd clean verify` → exit 0, **196 unit + 24 integration tests** (was 19), no "Using generated security
+    password" in the full log. `clean test-compile` with `showWarnings`/`showDeprecation` → no compiler warnings. The
+    only Maven `[WARNING]`s are resolver messages about two Flyway-declared remote repositories (`prefixes.txt`, HTTP
+    401), unrelated to the code.
+  - Runtime check by Claude: packaged jar started on port 18080 against **`tixrush_test_db`** (via `DB_*` overrides;
+    `tixrush_db` not touched), then stopped. Log had no generated password. Results: `/actuator/health` → 200 `UP`
+    with `X-Correlation-Id: demo-123`; `GET /api/v1/users/me` → 401 `application/problem+json`,
+    `WWW-Authenticate: Bearer`, `code` `UNAUTHENTICATED`, `correlationId` = header `demo-401`; `POST /api/v1/events`
+    → 401; `GET /api/v1/events` → 404 `NOT_FOUND` (public, no controller yet); preflight from `http://localhost:3000`
+    → 200 with CORS headers; preflight from `https://evil.example` → 403 without CORS headers; `GET /login` → 401.
 - **Objective:** Secure-by-default API.
 - **Scope:** Security starter; stateless `SecurityFilterChain`; CSRF disabled for the bearer-token API (documented why);
   CORS from `CORS_ALLOWED_ORIGINS`; permit `/actuator/health`, `/api/v1/auth/**`, public catalogue GETs (paths
@@ -943,11 +1010,59 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T015 — Customer registration endpoint
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T014
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T014
+- **Implementation notes (2026-12-20):**
+  - `identity.api`: `RegistrationController` (`POST /api/v1/auth/register`, JSON in/out, `201`); `RegisterRequest`
+    record (strips surrounding whitespace from `email` and `displayName`; password untouched; `toString` hides the
+    password); `UserResponse` `{id, email, displayName, role, status, createdAt}` (no hash, no `Location`: no user
+    resource yet); constraints `@PasswordLength` and `@StorableEmailAddress`.
+  - **Password length decision:** minimum **8 characters** counted as Unicode code points; maximum **72 bytes of
+    UTF-8** (BCrypt's input limit, `PasswordEncoderConfiguration.MAX_PASSWORD_BYTES`), *not* 72 characters. Example:
+    36 × `é` = 36 characters / 72 bytes → accepted; 37 × `é` = 37 characters / 74 bytes → `400`. Counted with
+    `String.getBytes(UTF_8)`, the same conversion BCrypt uses. Never trimmed or truncated. (Replaces the planned
+    "8–72 chars".)
+  - Email: `@NotBlank` + `@Email` on the stripped value + `@StorableEmailAddress` (≤ 254 after `EmailAddress.of`
+    normalisation; lower-casing `İ` adds a character, so `@Size` on the raw value would not be exact). Display name:
+    `@NotBlank`, `@Size(max = 100)` after stripping.
+  - `identity.application.UserRegistrationService.registerCustomer(email, password, displayName)`: one short
+    `@Transactional`; `EmailAddress.of` → existing `PasswordEncoder` → `new User(..., Role.CUSTOMER, Instant.now(clock))`
+    → `saveAndFlush`. No role parameter exists, so a client-supplied `role` cannot have any effect (Jackson ignores
+    unknown properties; verified: `"role":"ADMIN"` → `201`, stored `CUSTOMER`). Returns `RegisteredUser`
+    (application DTO); logs only the new id.
+  - **Duplicate mapping:** no pre-check. Observed chain (temporary investigation test, deleted):
+    `DataIntegrityViolationException` → Hibernate `ConstraintViolationException` (`kind=UNIQUE`,
+    `constraintName="users.uk_users_email"`, error 1062) → `SQLIntegrityConstraintViolationException`. A duplicate
+    PRIMARY key is *also* error 1062 (`users.PRIMARY`), so `identity.infrastructure.UserConstraintViolations` matches
+    the constraint **name** (table prefix stripped), with a JDBC fallback that reads the key name from MySQL's 1062
+    message. Only that case → `ConflictException(EMAIL_ALREADY_REGISTERED)` → `409`; other integrity failures are
+    rethrown → `500 INTERNAL_ERROR`. `uk_users_email` unchanged.
+  - **D-03 clarification** (`docs/architecture.md` §3): `api` may make read-only use of its own module's `domain`
+    value types, enums and constants for validation and mapping (`EmailAddress`, `User.DISPLAY_NAME_MAX_LENGTH`,
+    `Role`/`UserStatus` names); never entity state changes or repositories. Not a decision change.
+  - No changes to security configuration, `ErrorCode` (`EMAIL_ALREADY_REGISTERED` 409 already existed),
+    `GlobalExceptionHandler` or the schema.
+  - Tests: unit — `RegisterRequestValidationTest` (14: real Hibernate Validator; boundaries incl. 7 emoji = too short,
+    36/37 × `é`, 18 emoji = 72 bytes, 254/255-char email, `İ` growth, 100/101 display name, password not trimmed),
+    `RegistrationControllerTest` (19, `@WebMvcTest` + `SecurityConfiguration`, mocked service: 201 contract and
+    exactly 6 fields, extra `role`/`status`/`id` not passed on, 409 mapping, missing/blank/invalid fields each →
+    `VALIDATION_FAILED` and service never called, malformed JSON, 415, 405), `UserRegistrationServiceTest` (3),
+    `UserConstraintViolationsTest` (4). Integration — `RegistrationApiIT` (7: row created with the response's values
+    and `CUSTOMER`; hash `{bcrypt}$2a$10$…`, ≠ raw, `matches` true; response/log never contain password or hash;
+    `role: ADMIN` → stored `CUSTOMER`; 72-byte multi-byte password stored and verifiable; same email → 409 and the
+    original row unchanged; case/whitespace variants → 409; **8 concurrent registrations of case/whitespace variants
+    → exactly one 201, seven 409, one row**; 8 invalid bodies + malformed JSON → no rows),
+    `UserConstraintViolationsIT` (4: real chains for JPA and JDBC duplicate email → true; duplicate PRIMARY (1062) and
+    NOT NULL (1048) → false).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **236 unit tests** (was 196);
+    `.\mvnw.cmd clean verify` → exit 0, **236 unit + 35 integration tests** (was 24), against `tixrush_test_db`.
+    Negative checks (each file restored byte-identical, verified with `cmp`): byte check replaced by a character check
+    → 2 tests failed (the 37 × `é` request reached the service: 500 instead of 400); classifier changed to "any MySQL
+    1062" → `UserConstraintViolationsTest` failed (build stopped before the IT phase).
 - **Objective:** FR-01 registration.
 - **Scope:** `POST /api/v1/auth/register` {email, password, displayName}; validation (email format, password 8–72 chars,
   displayName length); role always `CUSTOMER` (ignore any client-supplied role); hashed password; 201 with user DTO
-  (no hash).
+  (no hash). *Note from T014:* the BCrypt encoder rejects passwords over 72 **bytes** (UTF-8). Decided in T015: at
+  least 8 characters, at most 72 UTF-8 bytes (see notes above).
 - **Acceptance criteria:** Duplicate email → 409 `EMAIL_ALREADY_REGISTERED` (including concurrent duplicate attempts,
   via unique constraint mapping); invalid input → 400 `VALIDATION_FAILED`; stored hash is not plaintext.
 - **Automated verification:** API IT against MySQL.
@@ -958,7 +1073,63 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Done when:** Criteria met.
 
 #### T016 — Login and JWT issuance
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T015
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T015
+- **Scope change (2026-12-20, requested in the T016 prompt):** bearer-token **validation** (resource-server JWT
+  decoding, ProblemDetail 401s for missing/malformed/expired/wrongly signed tokens) moved here from T017, so issued
+  tokens can be verified end to end. T017 keeps: `role` → `ROLE_*` authorities, URL role rules, `/users/me`, current
+  user helper. No role-based authorisation was added in T016.
+- **Implementation notes (2026-12-20):**
+  - `pom.xml`: `spring-boot-starter-security-oauth2-resource-server` (Boot 4 name; the old
+    `spring-boot-starter-oauth2-resource-server` is also managed), no version → Spring Security 7.2.1
+    `oauth2-resource-server`/`oauth2-jose`, Nimbus JOSE 10.9.1. No other JWT library.
+  - `shared.security.JwtProperties` (`tixrush.jwt.secret` ← `JWT_SECRET`, `tixrush.jwt.access-token-ttl` default
+    60 min, positive, ≤ 24 h; `toString` hides the secret). `JwtConfiguration` (imports `SharedKernelConfiguration` for
+    the `Clock`): `SecretKey` bean (validated in the bean method, **not** during binding, so a malformed value is
+    never echoed by Boot's bind-failure report), `NimbusJwtEncoder` (HS256) and `NimbusJwtDecoder` (HS256 only;
+    `JwtTimestampValidator` on the injected UTC `Clock`, default 60 s skew, `allowEmptyExpiryClaim=false`; `exp` and
+    `sub` required).
+  - `SecurityConfiguration`: `oauth2ResourceServer` with that decoder, **`ProblemDetailSecurityHandler` as the
+    resource server's entry point and access-denied handler** (negative check: without it a malformed token got
+    Spring's default response without a ProblemDetail body; 2 tests failed); header-only bearer resolution,
+    **ignored on `/api/v1/auth/**`** (a stale token must not block login/registration). Public/protected rules
+    unchanged.
+  - `GlobalExceptionHandler`: any 401 `BusinessException` gets `WWW-Authenticate: Bearer` (login 401s included);
+    `ProblemDetailSecurityHandler` no longer sets it itself (one header, one place).
+  - `identity.application.AccessTokenIssuer`: claims exactly `sub` (user id), `role` (DB role), `iat`, `exp`
+    (`iat` from `Clock`, whole seconds; `exp = iat + ttl`), header `alg: HS256`; returns `IssuedAccessToken`
+    (`toString` hides the value). `LoginService` (not `@Transactional`): `EmailAddress.of` → `findByEmail` →
+    `PasswordEncoder.matches` → status. Unknown/malformed email, wrong password and > 72-byte passwords → identical
+    `401 INVALID_CREDENTIALS` ("Invalid email or password."); dummy BCrypt comparison when no user exists; correct
+    password + `SUSPENDED` → `403 ACCOUNT_SUSPENDED` (no token); suspended + wrong password → 401. Logs user ids only.
+  - `identity.api`: `LoginController` (`POST /api/v1/auth/login`, `200`), `LoginRequest` (`@NotBlank` only),
+    `LoginResponse` `{accessToken, tokenType: "Bearer", expiresAt}`. Spring Security's `Cache-Control: no-store`
+    applies.
+  - **Spring Security 7 finding:** bearer authentication grants the authority `FACTOR_BEARER` (multi-factor
+    support). It is not a role; T017's role mapping adds `ROLE_*` alongside it.
+  - Test support: `TestJwtSecretInitializer` (test `spring.factories`) gives every Spring Boot test context a random
+    key; no key is committed. `backend/.env.example`: `JWT_SECRET=` placeholder with generation command and warnings.
+    The user's local `backend/.env` was **not** modified (it has no `JWT_SECRET` yet; the backend will not start
+    until one is added).
+  - Tests: unit — `JwtConfigurationTest` (12), `JwtDecoderValidationTest` (7), `AccessTokenIssuerTest` (5),
+    `LoginServiceTest` (8), `LoginControllerTest` (7), `BearerTokenAuthenticationWebTest` (6: valid token → principal
+    `sub`; 8 bad-token kinds (missing, malformed, empty, expired, foreign key, `alg: none`, tampered, Basic) →
+    identical 401 bodies with matching correlation IDs and one `WWW-Authenticate`; query/form tokens ignored; tokens
+    ignored on auth paths; authorities = `FACTOR_BEARER` only). Integration — `LoginApiIT` (8: register → login →
+    token `sub` = DB id, claims exactly sub/role/iat/exp, 60-minute lifetime; token opens `/actuator/info`, unknown
+    protected path 401 → 404 with token, tampered → 401; normalised email; DB role `ORGANISER` wins over request
+    `role: ADMIN`; unknown vs wrong password byte-identical bodies and same headers; suspended → 403 without token,
+    wrong password → 401; reactivated → 200; login creates no users; log has no token, password or secret).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **281 unit tests** (was 236);
+    `.\mvnw.cmd clean verify` → exit 0, **281 unit + 43 integration tests** (was 35), no generated security password.
+  - Runtime check by Claude (packaged jar, port 18080, **`tixrush_test_db`** via `DB_*` overrides, random
+    `JWT_SECRET` in the process environment only; stopped and test rows removed afterwards): no `JWT_SECRET` → exit 1,
+    "JWT signing key is not configured…"; 16-byte key → exit 1, "JWT_SECRET is too short…"; with a valid key:
+    register 201; login with `" ALICE@example.com "` + `role: ADMIN` → 200, payload
+    `{"sub":"1","role":"CUSTOMER","exp":…,"iat":…}`; `/actuator/info` 200 with token, 401 ProblemDetail without or
+    with a corrupted token; wrong password and unknown email → identical bodies; suspended → 403
+    `ACCOUNT_SUSPENDED`; health 200. Log: no token, secret, password or generated password; only "Login
+    succeeded/failed/rejected" lines with user ids.
+  - Manual verification by the user is recommended (instructions in the T016 report); it does not block completion.
 - **Objective:** FR-02 token issuance (D-06).
 - **Scope:** Add Boot-4 OAuth2 Resource Server starter (Nimbus JOSE); `JWT_SECRET` config (fail fast if missing/short);
   `POST /api/v1/auth/login` → `{accessToken, tokenType:"Bearer", expiresAt}`; claims `sub` (user id), `role`, `iat`,
@@ -967,15 +1138,16 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Acceptance criteria:** Token verifies with the configured key; tokens/passwords never logged.
 - **Automated verification:** Unit tests (token service) + API IT.
 - **Manual verification:** Add `JWT_SECRET` to `backend\.env` (generate:
-  `[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))`). Login:
+  `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)`). Login:
   `$r = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/auth/login -ContentType 'application/json' -Body '{"email":"alice@example.com","password":"Passw0rd!x"}'; $r.accessToken`
   → a three-part token. Wrong password → 401.
 - **Done when:** Criteria met.
 
 #### T017 — JWT authentication, roles and `/users/me`
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T016
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T016
 - **Objective:** Validate tokens and enforce roles (FR-02/FR-03).
-- **Scope:** Resource-server JWT decoding; map `role` claim to `ROLE_*` authorities; `GET /api/v1/users/me`; URL rules:
+- **Scope:** ~~Resource-server JWT decoding~~ (moved to T016, done); map `role` claim to `ROLE_*` authorities (keep
+  Spring Security 7's `FACTOR_BEARER`); `GET /api/v1/users/me`; URL rules:
   `/api/v1/organiser/**` → ORGANISER, `/api/v1/admin/**` → ADMIN; helper to obtain the current user id.
 - **Acceptance criteria:** Expired/tampered tokens → 401; customer calling organiser/admin paths → 403; `/users/me`
   returns the caller only.
@@ -984,9 +1156,43 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** `Invoke-RestMethod http://localhost:8080/api/v1/users/me -Headers @{Authorization = "Bearer $($r.accessToken)"}`
   → Alice's profile. Change one character of the token → 401.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-20):**
+  - `shared.security.JwtRoleAuthoritiesConverter`: `role` claim → exactly one of `ROLE_CUSTOMER`/`ROLE_ORGANISER`/
+    `ROLE_ADMIN` by **allow-list** (missing, blank, non-string, lower-case, `ROLE_`-prefixed or unknown → no role
+    authority; `scope`/`scp` ignored). Plugged into Spring's `JwtAuthenticationConverter`, which keeps `FACTOR_BEARER`
+    and principal name = `sub`. The names repeat `identity.domain.Role` (shared must not depend on identity, D-03); a
+    unit test asserts the lists are equal. `AccessTokenIssuer.ROLE_CLAIM` now refers to the converter's constant.
+  - `SecurityConfiguration` rules, in order: ERROR dispatch permit → `/api/v1/admin/**` `hasRole(ADMIN)` →
+    `/api/v1/organiser/**` `hasRole(ORGANISER)` → `/api/v1/users/me` authenticated → existing public rules →
+    `anyRequest().authenticated()`. All methods. **No role hierarchy: ADMIN gets 403 on organiser paths** (plan §5.1
+    lists `/admin/**` for admins only; no requirement gives admins organiser access). Role rules precede the public
+    rules, so no later public rule can open these namespaces. Token validation unchanged.
+  - `shared.security.CurrentUser.id()` (static helper, no bean): the `sub` of an authenticated `JwtAuthenticationToken`
+    as a positive `long`; otherwise `AuthenticationCredentialsNotFoundException` → 401 via the existing rethrow in
+    `GlobalExceptionHandler`.
+  - `identity.application.UserProfileService.getProfile(id)` (read-only tx; `findById` → `RegisteredUser`, missing →
+    `NotFoundException` "The user account was not found." → `404 NOT_FOUND`). `RegisteredUser` reused (Javadoc
+    widened; no rename). `identity.api.CurrentUserController` `GET /api/v1/users/me` → existing `UserResponse` (6
+    fields, no hash). No profile update. No migration, no new dependency, no new env var.
+  - Tests changed because the behaviour changed: `BearerTokenAuthenticationWebTest` "no role authorities yet" →
+    `tokenGrantsTheBearerFactorAndItsRoleOnly` (`FACTOR_BEARER` + `ROLE_CUSTOMER`); `LoginApiIT` used `/users/me` as
+    an "unknown protected path" (expected 404 with token) → now uses `/api/v1/does-not-exist`.
+  - New tests: unit — `JwtRoleAuthoritiesConverterTest` (19), `CurrentUserTest` (12), `RoleAuthorizationWebTest` (22:
+    real HS256 tokens, test-only probe controller under `/admin`/`/organiser`; role matrix; unsupported/missing/
+    non-string roles; all methods; namespace roots and unmapped paths; look-alike paths; request-supplied roles ignored;
+    401 vs 403 ProblemDetails with correlation IDs; no session), `CurrentUserControllerTest` (8), `UserProfileServiceTest`
+    (2). Integration — `CurrentUserApiIT` (9, `tixrush_test_db`: each role's own profile with id = token `sub` and DB
+    `created_at`; client ids ignored; deleted account → 404; 401 without/with tampered token; role matrix with real
+    issued tokens on unmapped namespace paths (403 vs 404); 403 ProblemDetail; old token keeps its login-time role).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **344 unit tests** (was 281);
+    `.\mvnw.cmd clean verify` → exit 0, **344 unit + 52 integration tests** (was 43), all ITs on `tixrush_test_db`;
+    log has no generated password and no token.
+  - Manual verification by the user: instructions in the T017 report; not performed by Claude.
+  - Known limitations: a role change or suspension takes effect for existing tokens only at expiry (≤ 60 min; T019);
+    no organiser/admin endpoints exist yet, so the role rules are proven with test-only endpoints and unmapped paths.
 
 #### T018 — Admin bootstrap and organiser provisioning
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T017
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T017
 - **Objective:** Create the first admin without hard-coded credentials; let admins create organisers (Q-04).
 - **Scope:** Startup runner: if `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` set and no admin exists, create one
   (idempotent, logs email only); `PATCH /api/v1/admin/users/{id}/role` {role}.
@@ -997,9 +1203,48 @@ exist at the time). The global definition of done (§7) applies to every task in
   promote Alice: `Invoke-RestMethod -Method Patch -Uri http://localhost:8080/api/v1/admin/users/<aliceId>/role -Headers @{Authorization="Bearer $adminToken"} -ContentType 'application/json' -Body '{"role":"ORGANISER"}'`
   → role `ORGANISER`; Alice must log in again to get a token with the new role.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-20):**
+  - Bootstrap: `identity.api.AdminBootstrapProperties` (`tixrush.identity.admin-bootstrap.*`, D-25 module prefix;
+    `toString` hides the password) and `AdminBootstrapRunner` (`ApplicationRunner`; validates with `RegisterRequest`'s
+    exact constraints via `Validator.validateValue`, so the rules are not duplicated; placed in `api` as an inbound
+    adapter). Neither set → no-op; one set → startup fails naming the missing variable; invalid → fails naming
+    variable + rule, never the value. `identity.application.AdminBootstrapService`: `existsByRole(ADMIN)` → no-op
+    (never modifies an existing account); else BCrypt-hash (outside any transaction) and `saveAndFlush` a new
+    `ADMIN`/`ACTIVE` "Administrator"; on `uk_users_email` violation: that email is an `ADMIN` → concurrent bootstrap,
+    done; otherwise → `IllegalStateException` "…already belongs to an existing non-admin account…" (no promotion, no
+    password overwrite). **Concurrency limit (documented, not hidden):** same-email concurrent starts create one admin
+    (unique key; tested with 6 threads); concurrent *first* starts with *different* emails could create two admins
+    (no "single admin" constraint; v1 runs one instance; would need a migration). `test` profile blanks both settings.
+  - Role change: `User.changeRole(Role, Instant)` (role + `updatedAt`, no-op for the same role, rejects null / time
+    before creation). `UserRepository.existsByRole`. `identity.application.UserRoleService` (`@Transactional`):
+    assignable roles `CUSTOMER`, `ORGANISER` only; own account → `403 ACCESS_DENIED`; unknown → `404`; target is an
+    `ADMIN` → `403 ACCESS_DENIED` (**policy decision in T018:** admins cannot be created through the API, so demoting
+    one could not be undone through it). `identity.api.AdminUserRoleController` `PATCH /api/v1/admin/users/{id}/role`
+    with `ChangeRoleRequest` (`String role`, `@NotBlank @Pattern("CUSTOMER|ORGANISER")` → `400 VALIDATION_FAILED` for
+    `ADMIN`/unknown/lower-case; other body fields not bound); acting admin from `CurrentUser.id()`; returns
+    `UserResponse`. Admin-only through the existing T017 URL rule (no security change).
+  - Tokens: unchanged. A role change takes effect at the user's next login; existing tokens keep their role until
+    expiry (≤ 60 min). No revocation/refresh (D-06).
+  - No migration (the `ck_users_role` CHECK already allows all three roles), no new dependency. New env vars were
+    already listed in §5.2; added to `backend/.env.example` (empty placeholders).
+  - Tests: unit — `UserTest` (+3), `AdminBootstrapServiceTest` (5), `AdminBootstrapRunnerTest` (17),
+    `UserRoleServiceTest` (9), `AdminUserRoleControllerTest` (18). Integration (`tixrush_test_db`) —
+    `AdminBootstrapIT` (8: each scenario starts the whole application separately via `SpringApplicationBuilder` with
+    command-line settings, so neither the context cache nor `backend/.env` affects it: not configured; `ADMIN_BOOTSTRAP_*`
+    ignored under the test profile; create one admin (normalised email, ACTIVE, `{bcrypt}` hash matching, log has
+    email but no password/hash) then three restarts (same, different, no settings) leave it byte-identical; existing
+    admin keeps its password; customer email → startup fails, customer unchanged; partial and invalid settings fail
+    without values in the log; 6 concurrent bootstraps → one admin), `AdminUserRoleApiIT` (11: promote/demote, only
+    role and `updated_at` change, other body fields ignored, several targets, self-change 403, `ADMIN` 400, other admin
+    403, customer/organiser 403, 401, invalid roles 400, 404, correlation IDs, old token keeps old role / new login gets
+    `ORGANISER`).
+  - Automated verification by Claude: `.\mvnw.cmd test` → BUILD SUCCESS, **396 unit tests** (was 344);
+    `.\mvnw.cmd clean verify` → exit 0, **396 unit + 71 integration tests** (was 52); Flyway connected only to
+    `tixrush_test_db`; build log contains no bootstrap password, no BCrypt hash, no generated password.
+  - Manual verification by the user: instructions in the T018 report; not performed by Claude.
 
 #### T019 — Admin user management API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T018
+- **Status:** COMPLETED (2026-12-20) · **Priority:** Must · **Depends on:** T018
 - **Objective:** Admin can list and suspend/reactivate users (SRS §2.2).
 - **Scope:** `GET /api/v1/admin/users?page&size&query&role`; `POST /admin/users/{id}/suspend` and `/reactivate`.
   Suspended users cannot log in; existing tokens remain valid until expiry (documented limitation; short TTL).
@@ -1008,9 +1253,44 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** As admin, list users (`Invoke-RestMethod ... /admin/users -Headers ...`), suspend Alice,
   then Alice's login → 403 `ACCOUNT_SUSPENDED`; reactivate → login works.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-20):**
+  - `shared.api.PageResponse<T>` (first paginated endpoint; conventions added to §5.1). `identity.api.AdminUserController`:
+    `GET /api/v1/admin/users` (`page` @Min(0) default 0, `size` @Min(1) @Max(100) default 20, `query` @Size(max 254),
+    `role` @Pattern `(CUSTOMER|ORGANISER|ADMIN)?`, empty = all; built-in MVC method validation → `400 VALIDATION_FAILED`
+    with the parameter as `field`), `POST /{id}/suspend`, `POST /{id}/reactivate` (no body) → `UserResponse`.
+  - `identity.application.UserManagementService`: list via `UserRepository.search` (native SQL, `LIMIT/OFFSET` +
+    `COUNT(*)`, `ORDER BY id`; `query` = stripped substring of email OR display name, `%`/`_`/`!` escaped with `!`;
+    case/accent behaviour from the column collations: email as_ci, display name ai_ci; no new index — leading-wildcard
+    LIKE cannot use one). Suspend/reactivate: own account → `403 ACCESS_DENIED` (both actions); suspending another
+    `ADMIN` → `403 ACCESS_DENIED` (**policy decision in T019**, consistent with T018: admins are managed by the
+    bootstrap only, and admins with still-valid tokens could otherwise suspend each other); reactivating an admin is
+    allowed; unknown → `404`; repeated calls are idempotent `200` without any write.
+  - `User.suspend(Instant)` / `reactivate(Instant)` (status + `updatedAt`, no-op if already in that status).
+  - **Concurrency fix:** `UserRepository.findByIdForUpdate` (`PESSIMISTIC_WRITE`, `SELECT ... FOR UPDATE`) used by
+    suspend/reactivate **and by `UserRoleService` (T018)**: Hibernate updates all columns, so a concurrent role change
+    and suspension could otherwise overwrite each other. Behaviour of the role change is otherwise unchanged (its unit
+    test stubs the renamed lookup).
+  - Login/JWT unchanged: suspended → `403 ACCOUNT_SUSPENDED` (T016); existing tokens stay valid until expiry; no
+    revocation. No migration, no new dependency, no env var.
+  - Test changed because an endpoint now exists: `CurrentUserApiIT` used `GET /api/v1/admin/users` as an admin path
+    *without* an endpoint (admin token → 404); it now uses `/api/v1/admin/no-endpoint-here` (same 403-vs-404 check).
+  - Tests: unit — `UserTest` (+3), `PageResponseTest` (4), `UserManagementServiceTest` (17),
+    `AdminUserControllerTest` (18). Integration — `AdminUserManagementApiIT` (17, `tixrush_test_db`: list order and
+    safe fields, database pagination (25 users, pages 10/10/5, no overlap, past-the-end page), page/size validation,
+    email search case-insensitive, display-name search case- and accent-insensitive, literal wildcards, role filters
+    and combination, 403/401 with correlation IDs; suspend/reactivate customer and organiser with only status changed,
+    idempotency without writes, self 403, other admin 403, non-admin 403, 401, 404; suspended login 403
+    `ACCOUNT_SUSPENDED` then 200 after reactivation; pre-suspension token still valid; 10 rounds of concurrent role
+    change + suspension → both persisted).
+  - Automated verification by Claude: `.\mvnw.cmd test` → **438 unit tests** pass (was 396); `.\mvnw.cmd clean verify`
+    → **438 unit + 88 integration tests** pass (was 71); Flyway connected only to `tixrush_test_db`; log has no
+    password or hash.
+  - Manual verification: **OPTIONAL** — performed by Claude (packaged jar on port 18080 against `tixrush_test_db`,
+    random JWT key and bootstrap password never printed; 30 HTTP checks passed; test rows removed afterwards). See the
+    T019 report.
 
 #### T020 — OpenAPI / Swagger UI
-- **Status:** NOT STARTED · **Priority:** Should · **Depends on:** T017
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Should · **Depends on:** T017
 - **Objective:** Discoverable API docs.
 - **Scope:** Add a springdoc-openapi version compatible with Spring Boot 4.2 (verify before adding; if none is
   compatible, record BLOCKED with reason and skip); bearer security scheme; permit docs paths in local profile only.
@@ -1019,6 +1299,41 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Start backend, open http://localhost:8080/swagger-ui/index.html → TixRush API with the auth
   endpoints; "Authorize" accepts a bearer token.
 - **Done when:** Criteria met (or documented BLOCKED with compatibility evidence).
+- **Implementation notes (2026-12-21):**
+  - **Compatibility evidence (checked before adding):** springdoc.org FAQ compatibility matrix: Spring Boot 4.2.x →
+    springdoc-openapi 3.2.1–3.3.x; GitHub release v3.3.0 (2026-12-12): "Spring Boot 4.2.x line (built on Spring Boot
+    4.2.0)"; Maven Central `org.springdoc:springdoc-openapi:3.3.0` POM parent = `spring-boot-starter-parent` 4.2.0;
+    latest release on Central = 3.3.0. Added `springdoc-openapi-starter-webmvc-ui` **3.3.0** (pinned property
+    `springdoc-openapi.version`; brings swagger-core 3.0.0 (Jackson 3), swagger-ui 5.36.0, webjars-locator-lite).
+    Spring Boot stays 4.2.1 (dependency tree checked); no other dependency changed.
+  - **Off by default:** `application.properties` sets `springdoc.api-docs.enabled=false`,
+    `springdoc.swagger-ui.enabled=false` (plus `paths-to-match=/api/**`, `document-title=TixRush API`,
+    `persist-authorization=false`, `validator-url=none`). New profile **`api-docs`**
+    (`application-api-docs.properties`, local development only) enables both. No new environment variable.
+  - `SecurityConfiguration`: only if `springdoc.api-docs.enabled=true`, `GET` on `/v3/api-docs`, `/v3/api-docs/**`,
+    `/swagger-ui.html`, `/swagger-ui/**` is permitted; otherwise unchanged (docs paths → 401 without token, 404 with
+    one). `TOKENLESS_PATHS` / `PUBLIC_CATALOGUE_GET_PATHS` made public constants (values unchanged; the auth rule now
+    uses the constant instead of the identical literal).
+  - `shared.api.OpenApiConfiguration` (`@ConditionalOnProperty springdoc.api-docs.enabled=true`): info "TixRush API",
+    version `v1`, description; HTTP bearer scheme `bearerAuth` (`bearerFormat: JWT`) as global requirement; an
+    `OpenApiCustomizer` sets `security: []` on operations public in the filter chain (same constants). No endpoint or
+    contract changed.
+  - Tests: `ApiDocumentationEnabledIT` (5: full application started with profiles `test` + `api-docs` on a random
+    port, real HTTP — spec JSON/metadata, bearer scheme + global requirement, all 7 identity endpoints with public
+    login/registration and protected others, real DTO schemas, no Actuator/test paths, Swagger UI redirect + page +
+    swagger-config, application endpoints still 401 with ProblemDetail/correlation ID, `POST /v3/api-docs` 401),
+    `ApiDocumentationDisabledIT` (3: default test context — docs paths 401 ProblemDetail, 404 with a valid token,
+    `OpenApiConfiguration` not loaded and both springdoc switches `false`).
+  - Automated verification by Claude: `.\mvnw.cmd test` → **438 unit tests** pass (unchanged);
+    `.\mvnw.cmd clean verify` → **438 unit + 96 integration tests** pass (was 88); Flyway only on `tixrush_test_db`.
+  - Manual verification: **OPTIONAL — performed by Claude** against `tixrush_test_db` (port 18080; random JWT key;
+    bootstrap disabled by explicit empty properties; test rows deleted afterwards): packaged jar with the profile (HTTP
+    checks), packaged jar without profile (docs 401/404, app unaffected), the documented
+    `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=api-docs"` (spec and UI 200, `/users/me` 401), and
+    **real headless Microsoft Edge 159** driven over the Chrome DevTools Protocol: Swagger UI rendered "TixRush API"
+    v1 with 7 operations and lock icons only on protected ones; Authorize accepted a real token; Try it out on
+    `GET /api/v1/users/me` sent `Authorization: Bearer <exactly that token>` and received 200 with the 6 safe fields.
+    Logs contained no token, password or secret.
 
 ### P3 — Events, ticket categories and flash-sale catalogue
 
@@ -1910,3 +2225,11 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-19 | T012 implemented and reviewed locally; IN PROGRESS until the user confirms a green GitHub Actions run. No other tasks or decisions changed. |
 | 2026-12-19 | T012 first GitHub run: Backend CI green, Frontend CI failed (`LayoutProps` not found on a fresh checkout). Fixed the frontend `typecheck` script to run `next typegen` first (T006's script; see T012 notes). T012 stays IN PROGRESS pending a green run. |
 | 2026-12-19 | T012 COMPLETED: the user pushed the type-generation fix and confirmed both Backend CI and Frontend CI green on GitHub Actions. T013 COMPLETED: `V2__create_users.sql`, `User`/`Role`/`UserStatus`/`EmailAddress`, `UserRepository`; §4.1 `users` row refined (explicit `utf8mb4_0900_as_ci` email collation, CHECKs, column sizes). Recorded the MySQL CHECK-violation exception-translation finding (T013 notes, `docs/architecture.md` §3). No decisions changed; no other tasks changed. |
+| 2026-12-19 | T014 COMPLETED: Spring Security baseline in `shared.security` (stateless chain, public paths, CORS from `CORS_ALLOWED_ORIGINS`, 401/403 ProblemDetails via the existing `GlobalExceptionHandler`, bcrypt-only `DelegatingPasswordEncoder`); Boot's `UserDetailsServiceAutoConfiguration` excluded; §5.2 `CORS_ALLOWED_ORIGINS` row detailed. Note added to T015 (BCrypt 72-byte limit). No decisions changed. |
+| 2026-12-20 | T015 COMPLETED: `POST /api/v1/auth/register` (customer only; password ≥ 8 characters and ≤ 72 UTF-8 bytes; duplicate email → 409 via `uk_users_email` name matching, also under concurrency). D-03 clarified in `docs/architecture.md` §3 (api may read own domain value types/constants). No decisions changed; no other tasks changed. |
+| 2026-12-20 | T016 COMPLETED: `POST /api/v1/auth/login` (HS256 JWT: sub, role, iat, exp; 60 min), `JWT_SECRET` validated at startup, bearer-token validation with ProblemDetail 401s. **Scope moved:** resource-server JWT decoding from T017 to T016 (requested in the T016 prompt); T017 scope updated accordingly. §5.2 `JWT_SECRET` row detailed. No decisions changed. |
+| 2026-12-20 | T016 follow-up (user's manual run): startup failed with `JWT_SECRET is not valid base64` although `backend/.env` was valid; cause: a stray user-level Windows `JWT_SECRET` environment variable (not base64) overriding `.env`. Documented in README troubleshooting. Also corrected the documented key-generation command (README, `.env.example`, T016 manual step, `JwtConfiguration` hint): `Get-Random` is not cryptographically secure → `RandomNumberGenerator`. No code behaviour changed. |
+| 2026-12-20 | T017 COMPLETED: `role` claim → `ROLE_*` (allow-list, `FACTOR_BEARER` kept), URL rules `/api/v1/admin/**` → ADMIN, `/api/v1/organiser/**` → ORGANISER (no role hierarchy: admins get 403 on organiser paths, per §5.1), `GET /api/v1/users/me`, `CurrentUser` helper. No migration, dependency or env var. No decisions changed. |
+| 2026-12-20 | T018 COMPLETED: optional first-admin bootstrap from `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` (no-op if an admin exists; partial/invalid/colliding settings fail startup), `PATCH /api/v1/admin/users/{id}/role` (CUSTOMER ↔ ORGANISER only; no self-change; other admins not changeable). Q-04 resolved. §5.2 row detailed. Policy decision: `ADMIN` is never assignable or removable through the API. No migration. |
+| 2026-12-20 | T019 COMPLETED: `GET /api/v1/admin/users` (database pagination/search/role filter, `PageResponse` introduced, §5.1 pagination convention), `POST /api/v1/admin/users/{id}/suspend|reactivate` (idempotent; no self-change; other admins not suspendable). Row lock added to role changes (T018) and status changes against lost updates. CLAUDE.md: manual-verification classification (ESSENTIAL/OPTIONAL/NOT APPLICABLE), Claude-performed verification, graphical tools preferred. No migration. |
+| 2026-12-21 | T020 COMPLETED: springdoc-openapi 3.3.0 (verified compatible with Spring Boot 4.2.x: official matrix, release notes, parent POM 4.2.0); Swagger UI and `/v3/api-docs` off by default, enabled only by the new local profile `api-docs`, which also permits only those GET paths; HTTP bearer JWT scheme. P2 (identity) complete. No env var, no migration, Spring Boot unchanged. |

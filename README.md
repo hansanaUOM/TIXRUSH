@@ -99,9 +99,9 @@ The full design, with its reasoning, is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTA
 | Layer | Technology (versions as currently in the repository) |
 |---|---|
 | Frontend | Next.js 16.5 (App Router), React 19.3, TypeScript 5, Tailwind CSS 4.3, ESLint 10; Vitest 5 + React Testing Library 16 (jsdom) for unit tests |
-| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator), Maven wrapper |
+| Backend | Java 21, Spring Boot 4.2.1 (Web MVC, Data JPA, Actuator, Bean Validation), Spring Security 7.2 (OAuth2 Resource Server, HS256 JWT via Nimbus JOSE), springdoc-openapi 3.3 (Swagger UI, local `api-docs` profile only), Maven wrapper; CI on GitHub Actions |
 | Database | MySQL Community Server 8.4 LTS (InnoDB), Flyway 12 schema migrations |
-| Planned additions | Spring Security + JWT, Bean Validation, Playwright, k6, GitHub Actions |
+| Planned additions | Playwright, k6 |
 | Deliberately deferred | Docker / Docker Compose and hosting (a later phase), Redis (only if justified), RabbitMQ (no current need) |
 
 ## Architecture
@@ -228,6 +228,9 @@ Backend variables:
 | `TEST_DB_USERNAME` | `tixrush_app` | Automated tests | |
 | `TEST_DB_PASSWORD` | *(none, required for tests)* | Automated tests | No fallback to `DB_PASSWORD` |
 | `LOG_STRUCTURED_FORMAT` | *(empty)* | Running application | Empty: readable text logs. `logstash`, `ecs` or `gelf`: one JSON object per log line (Spring Boot structured logging) |
+| `JWT_SECRET` | *(none, required)* | Running application | HS256 key for login tokens: base64 of at least 32 random bytes (see above). Startup fails with `JWT signing key is not configured`, `JWT_SECRET is not valid base64` or `JWT_SECRET is too short` otherwise. Token lifetime is the non-secret property `tixrush.jwt.access-token-ttl` (default `PT60M`) |
+| `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD` | *(empty: no bootstrap)* | Running application | Optional first administrator (see above). Set both or neither. If no `ADMIN` exists, one `ADMIN`/`ACTIVE` account is created at startup; an existing admin is never changed. Ignored by automated tests |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | Running application | Comma-separated exact browser origins allowed to call `/api/**` cross-origin; spaces around entries are trimmed. Wildcards (`*`), paths and malformed values fail startup. Set but empty = no cross-origin access |
 
 The backend listens on port `8080`.
 
@@ -251,8 +254,27 @@ notepad .env
 ```
 
 In `notepad`, fill in **`DB_PASSWORD`** and **`TEST_DB_PASSWORD`**. Both are the `tixrush_app` password you chose
-when running the database setup script. Leave the other lines unchanged unless your MySQL setup is different. Save
-and close. Git ignores `backend/.env`, so never rename it or copy it elsewhere in the repository.
+when running the database setup script. Also fill in **`JWT_SECRET`** (since T016 the backend does not start without
+it): generate your own random key in PowerShell (cryptographically secure generator; do not use
+`Get-Random`, which is not) and paste the output after `JWT_SECRET=`:
+
+```powershell
+$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+```
+
+`JWT_SECRET` signs login tokens. Anyone who knows it can forge tokens, so keep it private, never commit or share it,
+and use a different one in any deployed environment. Changing it only means everyone has to log in again. Automated
+tests generate their own random key and never read yours.
+
+**Optional: first administrator account (T018).** To get an `ADMIN` account, also fill in
+**`ADMIN_BOOTSTRAP_EMAIL`** and **`ADMIN_BOOTSTRAP_PASSWORD`** (both, or neither). Use an email that is not registered
+yet and your own password (8+ characters, at most 72 bytes; never commit or share it). On the next start, if no admin
+exists yet, the backend creates one and logs `Admin bootstrap: created administrator account id=…, email=…` (never the
+password). Once an admin exists the two values are ignored and never change that account, so you can delete the
+password line afterwards. Leave both empty to skip.
+
+Leave the other lines unchanged unless your MySQL setup is different. Save and close. Git ignores `backend/.env`, so
+never rename it or copy it elsewhere in the repository.
 
 **Why the same account but two databases?** The `tixrush_app` account is allowed to use only `tixrush_db` and
 `tixrush_test_db` (see `database/README.md`). The running application uses `tixrush_db`. Automated tests run with the
@@ -274,7 +296,7 @@ Copy-Item .env.example .env.local
 Git ignores `frontend/.env.local`. Restart `npm run dev` after changing it. There is deliberately no
 `NEXT_PUBLIC_` version of the backend address, so the browser never receives it directly.
 
-More backend variables are planned, including `JWT_SECRET`, `CORS_ALLOWED_ORIGINS` and `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
+More backend variables are planned, including `PAYMENT_CALLBACK_SECRET`. Each one will be added to the example files
 and documented here by the task that introduces it. The full planned list is in `IMPLEMENTATION_PLAN.md` §5.2.
 Secrets must never go into `NEXT_PUBLIC_*` variables, because those are sent to the browser.
 
@@ -334,16 +356,21 @@ Wait for a log line like `Tomcat started on port 8080`, then check health from a
 Invoke-RestMethod http://localhost:8080/actuator/health
 ```
 
-Expected result: `status : UP`. The raw JSON is `{"status":"UP"}`, which you can also see by opening
-http://localhost:8080/actuator/health in a browser. Only `health` and `info` are exposed under `/actuator`. Stop the
-backend with **Ctrl+C**.
+Expected result: `status : UP`. The raw JSON contains `"status":"UP"` (observed at T014:
+`{"groups":["liveness","readiness"],"status":"UP"}`), which you can also see by opening
+http://localhost:8080/actuator/health in a browser. Only `health` and `info` are exposed under `/actuator`; since T014
+only `GET /actuator/health` is public and `/actuator/info` answers `401`. Stop the backend with **Ctrl+C**.
 
 ### Troubleshooting backend startup
 
 | Message | Cause and fix |
 |---|---|
 | `Database password is not configured: set DB_PASSWORD in backend/.env ...` | `backend/.env` is missing, `DB_PASSWORD` is empty, or you started the backend from the wrong folder. `cd backend` first, then check the file. |
+| `JWT signing key is not configured` / `JWT_SECRET is not valid base64` / `JWT_SECRET is too short` | Add or fix `JWT_SECRET` in `backend/.env` (see [Setting up `backend/.env`](#setting-up-backendenv)). **If the file looks right but the error stays**, a `JWT_SECRET` environment variable is overriding it (environment variables win over `.env`). Check with `[Environment]::GetEnvironmentVariable('JWT_SECRET','User')` and `$env:JWT_SECRET`; remove a stray one with `[Environment]::SetEnvironmentVariable('JWT_SECRET', $null, 'User')`, then open a **new** terminal. |
 | `Access denied for user 'tixrush_app'@'localhost' (using password: YES)` | The password in `backend/.env` doesn't match the MySQL account. Test it with `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u tixrush_app -p`. See `database/README.md` if the account was created earlier with a different password. |
+| `Admin bootstrap is only partially configured …` | Only one of `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` is set. Set both, or empty both. |
+| `Admin bootstrap: ADMIN_BOOTSTRAP_… is invalid (…)` | The value breaks a registration rule (shown in brackets): valid email; password 8+ characters, at most 72 bytes. |
+| `Admin bootstrap failed: the email configured in ADMIN_BOOTSTRAP_EMAIL already belongs to an existing non-admin account …` | That email is already a customer/organiser account. Bootstrap never promotes existing accounts: choose an unregistered email, or empty both variables. |
 | `Communications link failure` / `Connection refused` | MySQL isn't running. Check `Get-Service MySQL84` and see `database/README.md` → Troubleshooting. |
 | `Unknown database 'tixrush_db'` | The database setup script hasn't been run. |
 | `Port 8080 was already in use` | Another backend instance is still running. Stop it, or find it with `Get-NetTCPConnection -LocalPort 8080`. |
@@ -368,8 +395,8 @@ What exists today:
 | Command | What it does | Status |
 |---|---|---|
 | `cd backend; .\mvnw.cmd compile` | Compiles the backend | Verified to succeed |
-| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (133 tests at T013), also with the database URLs pointing to an unreachable port (checked at T009). |
-| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (133 unit + 19 integration tests at T013) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
+| `cd backend; .\mvnw.cmd test` | **Unit tests only** (Maven Surefire; classes named `*Test`/`*Tests`). No MySQL needed. | Verified passing (438 tests at T020), also with the database URLs pointing to an unreachable port (checked at T009). |
+| `cd backend; .\mvnw.cmd verify` | Unit tests, then **MySQL integration tests** (Maven Failsafe; classes named `*IT`). They start the application with the `test` profile against `tixrush_test_db` (`TEST_DB_*` settings), apply Flyway migrations there and run Hibernate schema validation. | Verified passing (438 unit + 96 integration tests at T020) with MySQL running and `TEST_DB_PASSWORD` in `backend/.env`. Without the password the integration tests fail with `Database password is not configured: set TEST_DB_PASSWORD ...`. |
 | `cd frontend; npm run lint` | ESLint | Verified to pass |
 | `cd frontend; npm run typecheck` | Generates Next.js route types (`next typegen`, needed for helpers such as `LayoutProps`), then runs the TypeScript check (`tsc --noEmit`) | Verified to pass, also on a fresh checkout without `.next/` |
 | `cd frontend; npm run build` | Next.js production build | Verified to pass |
@@ -403,10 +430,52 @@ of a change. *(Status: both jobs confirmed green on GitHub Actions, T012.)*
 
 ## API documentation
 
-The API will be versioned under `/api/v1` and will use JSON DTOs. Errors will follow RFC 9457 Problem Details with a
+The API is versioned under `/api/v1` and uses JSON DTOs. Errors follow RFC 9457 Problem Details with a
 machine-readable `code` (for example `SOLD_OUT`, `HOLD_EXPIRED`, `IDEMPOTENCY_CONFLICT`). The planned endpoint
-outline is in `IMPLEMENTATION_PLAN.md` §5.1. Interactive OpenAPI/Swagger UI documentation is planned (task T020),
-subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
+outline is in `IMPLEMENTATION_PLAN.md` §5.1.
+
+### Swagger UI (local development only)
+
+Interactive OpenAPI documentation (springdoc-openapi 3.3.0) is **off by default**: without the setting below,
+`/v3/api-docs` and Swagger UI are not available (`401` without a token, `404` with one). To switch it on locally,
+start the backend with the **`api-docs`** profile, from the `backend` folder:
+
+```powershell
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=api-docs"
+```
+
+Then open **http://localhost:8080/swagger-ui.html** in your browser (it redirects to `/swagger-ui/index.html`); the raw
+OpenAPI 3 JSON is at http://localhost:8080/v3/api-docs. Only these documentation pages become public; every API
+endpoint keeps its normal login and role rules. Never activate the `api-docs` profile in a deployed environment.
+
+To call protected endpoints from Swagger UI:
+
+1. Open **POST /api/v1/auth/login** → **Try it out**, enter your email and password, **Execute**, and copy the
+   `accessToken` value from the response (without the quotes).
+2. Click **Authorize** (top right), paste the token (without the word `Bearer`), click **Authorize**, then **Close**.
+3. Operations with a lock icon now send `Authorization: Bearer <token>`. Registration and login have no lock: they
+   need no token. The token is kept only in that browser tab (not stored); it expires after 60 minutes.
+
+Implemented endpoints:
+
+| Method and path | Access | Result |
+|---|---|---|
+| `POST /api/v1/auth/register` | Public | `201` `{id, email, displayName, role: "CUSTOMER", status: "ACTIVE", createdAt}`. `400 VALIDATION_FAILED` for invalid input (email format and at most 254 characters; password at least 8 characters and at most 72 **UTF-8 bytes**; display name at most 100 characters). `409 EMAIL_ALREADY_REGISTERED` if the email, ignoring case and surrounding spaces, is taken. The role is always `CUSTOMER`. |
+| `POST /api/v1/auth/login` | Public | `200` `{accessToken, tokenType: "Bearer", expiresAt}`. Send the token as `Authorization: Bearer <accessToken>`; it is valid for 60 minutes and there is no refresh token. `401 INVALID_CREDENTIALS` (the same response for an unknown email and a wrong password), `403 ACCOUNT_SUSPENDED` (correct password, suspended account), `400 VALIDATION_FAILED` (missing fields). |
+| `GET /api/v1/users/me` | Bearer token, any role | `200` `{id, email, displayName, role, status, createdAt}` of the **caller** (the token's user; no id can be passed). `404 NOT_FOUND` if the account no longer exists. |
+| `PATCH /api/v1/admin/users/{id}/role` | Bearer token, role `ADMIN` | Body `{"role": "ORGANISER"}` or `{"role": "CUSTOMER"}` (organiser provisioning: organisers are promoted customers; there is no organiser sign-up). `200` with the user's profile (same fields as `/users/me`). `400 VALIDATION_FAILED` for any other value, **including `ADMIN`**; `403 ACCESS_DENIED` for your own account (an admin cannot demote themselves) or another admin's account; `404 NOT_FOUND` for an unknown id. |
+| `GET /api/v1/admin/users` | Bearer token, role `ADMIN` | Paginated user list: `{content: [user profiles], page, size, totalElements, totalPages}`, ordered by id. Query parameters: `page` (0-based, default 0), `size` (1–100, default 20), `query` (text contained in the email or display name; case-insensitive; display names also ignore accents), `role` (`CUSTOMER`, `ORGANISER` or `ADMIN`). Invalid values → `400 VALIDATION_FAILED`. |
+| `POST /api/v1/admin/users/{id}/suspend` | Bearer token, role `ADMIN` | No body. `200` with the user's profile (`status: SUSPENDED`; role and other data unchanged). Repeating it is harmless (`200`, nothing changes). `403 ACCESS_DENIED` for your own account or another admin; `404 NOT_FOUND` for an unknown id. A suspended user's login gets `403 ACCOUNT_SUSPENDED`. |
+| `POST /api/v1/admin/users/{id}/reactivate` | Bearer token, role `ADMIN` | No body. `200` with `status: ACTIVE`; the user can log in again. Repeating it is harmless. `403 ACCESS_DENIED` for your own account; `404 NOT_FOUND` for an unknown id. |
+| Other `/api/v1/admin/**` | Bearer token, role `ADMIN` | No further endpoints yet. Any other role gets `403 ACCESS_DENIED`. |
+| `/api/v1/organiser/**` | Bearer token, role `ORGANISER` | No endpoints yet (T021+). Any other role, **including `ADMIN`**, gets `403 ACCESS_DENIED`. |
+| Any other `/api/**` or `/actuator/info` | Bearer token | Requests without a valid token (missing, malformed, expired, wrongly signed) get `401 UNAUTHENTICATED` as a ProblemDetail. |
+
+The role comes only from the signed token, which carries the role stored in the database at login time. After a
+role change (for example a promotion to `ORGANISER`), the user must log in again to use the new role; tokens issued
+before the change keep the old role until they expire (at most 60 minutes). Likewise, suspending a user blocks new
+logins but does not invalidate tokens they already have: those stay valid until they expire. There is no token
+revocation in v1.
 
 ## Roadmap and implementation status
 
@@ -414,7 +483,7 @@ subject to compatibility with Spring Boot 4.2. No API endpoints exist yet.
 |---|---|---|
 | P0 | Foundation: repository hygiene, database, configuration, Flyway, frontend shell | Done |
 | P1 | Backend architecture, test infrastructure, error handling, CI | Done |
-| P2 | Authentication and authorisation | In progress: users table and persistence done (T013); no security, registration or login yet |
+| P2 | Authentication and authorisation | In progress: users table and persistence (T013) and the Spring Security baseline (T014: stateless, secure by default, CORS, 401/403 ProblemDetails, BCrypt password encoder) done; customer registration (T015) and login with JWT issuance and bearer-token validation (T016) done; role-based authorisation and `/users/me` (T017) done; first-admin bootstrap and admin role changes (T018) done; admin user listing, suspension and reactivation (T019) done; OpenAPI / Swagger UI for local development (T020) done. Phase complete |
 | P3 | Events, ticket categories, flash sales, inventory pools | Not started |
 | P4 | Atomic inventory allocation, reservations, limits, idempotency | Not started |
 | P5 | Hold expiry, transactional outbox, notifications | Not started |
@@ -433,6 +502,14 @@ Task-level detail and status are in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PL
 Security principles that apply from the first feature onwards:
 
 - Passwords are hashed with Spring Security password encoders (BCrypt/Argon2).
+- **In place since T014:** the API is secure by default. Only `GET /actuator/health`, `/api/v1/auth/**` and `GET`
+  on the public catalogue paths are public; everything else needs a valid bearer token from
+  `POST /api/v1/auth/login` (T016) and otherwise returns `401` (`code: UNAUTHENTICATED`). Since T017,
+  `/api/v1/admin/**` requires role `ADMIN` and `/api/v1/organiser/**` role `ORGANISER`; other roles get `403`
+  (`code: ACCESS_DENIED`).
+  The backend is stateless (no session cookie), has no form login, HTTP Basic or
+  generated default password, and only the origins in `CORS_ALLOWED_ORIGINS` may call it cross-origin. Details:
+  [`docs/architecture.md`](docs/architecture.md) §6.
 - Secrets come from environment variables or ignored local files. Only `*.example` files are committed.
 - Authorisation, both role-level and ownership-level, is enforced on the backend. Hiding UI controls is not treated
   as security.

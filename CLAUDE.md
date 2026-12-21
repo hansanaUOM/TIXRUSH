@@ -68,6 +68,10 @@ Backend (run from `backend/`):
 - Unit + MySQL integration tests: `.\mvnw.cmd verify` (Failsafe, `*IT` annotated with `@MySqlIntegrationTest`; needs
   MySQL and `TEST_DB_PASSWORD`). Test support lives in `src/test/java/.../testsupport/`.
 - Run: `.\mvnw.cmd spring-boot:run` (needs MySQL running and `DB_PASSWORD` provided — see README)
+- Run with Swagger UI (local only): `.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=api-docs"` →
+  http://localhost:8080/swagger-ui.html. The OpenAPI docs are off by default; the `api-docs` profile
+  (`application-api-docs.properties`) is the only switch and must never be enabled in a deployment. New endpoints
+  appear automatically; public operations are marked from `SecurityConfiguration`'s path constants.
 
 Frontend (run from `frontend/`):
 - Dev server: `npm run dev` (http://localhost:3000)
@@ -77,7 +81,9 @@ Frontend (run from `frontend/`):
 - Unit/component tests: `npx vitest run` (single run; `npm test` watches in interactive terminals). Config:
   `vitest.config.mts`; tests are `src/**/*.test.{ts,tsx}`; `server-only` is aliased to a stub in tests only.
 
-Give the user PowerShell-compatible commands (`$env:VAR = 'x'`, `Invoke-RestMethod`, `curl.exe`), never bash-only syntax.
+Give the user PowerShell-compatible commands (`$env:VAR = 'x'`, `Invoke-RestMethod`, `curl.exe`), never bash-only syntax,
+and only when a graphical tool (Postman, MySQL Workbench, browser) is not easier (see **Manual verification
+responsibility**).
 
 ## Architecture rules
 
@@ -163,11 +169,54 @@ At the end of every task, provide a suggested conventional commit message for th
 
 ## Manual verification responsibility
 
-For every task decide whether the user can meaningfully verify it by hand.
-- If yes: explain in beginner-friendly terms which apps must be running, exact PowerShell commands, URLs/screens, test
-  data, actions, the expected result, and what a failure looks like.
-- If not: state `Manual verification: Not applicable — this task is verified through automated tests/code inspection.`
-  and explain what evidence was used instead. Do not invent manual checks that prove nothing.
+### Classification (every task)
+
+Classify manual verification as exactly one of:
+
+- **ESSENTIAL** — the check genuinely needs the user: an action in their local environment, their own account or
+  credentials, real application behaviour Claude cannot adequately observe, or something Claude cannot safely or
+  reliably reproduce.
+- **OPTIONAL** — useful but not needed for completion, because Claude can verify the behaviour independently.
+- **NOT APPLICABLE** — the task has no meaningful manual verification.
+
+A check is not ESSENTIAL merely because `IMPLEMENTATION_PLAN.md` lists it as a manual verification step.
+
+### Claude verifies what it can
+
+If Claude can perform a check without the user, Claude performs it instead of asking the user to repeat work, for
+example: automated unit/integration tests; running the application against the test database (`tixrush_test_db`, never
+`tixrush_db`) when appropriate; API requests against a locally started test instance; inspecting real HTTP status codes
+and bodies; checking database state in the test database; startup, restart, configuration and error behaviour in a
+controlled test environment.
+
+Never claim a check was performed unless it was. Always distinguish **automated tests**, **Claude-performed
+manual/API verification** and **user-performed verification**.
+
+### Reporting OPTIONAL verification (performed by Claude)
+
+1. Mark it **OPTIONAL** and explain why the user's participation is unnecessary.
+2. Describe exactly what Claude did, step by step: environment, commands or tools, inputs, expected and observed
+   results.
+3. State the limitations of that verification.
+4. Briefly explain how the user could reproduce an equivalent check with the easiest tools (prefer Postman and MySQL
+   Workbench; no full procedure needed).
+
+### Reporting ESSENTIAL verification (needs the user)
+
+1. Mark it **ESSENTIAL**; do not call the task fully verified until the user reports the results.
+2. Give exact, beginner-friendly instructions focused only on the outstanding checks: where each action is performed,
+   the expected result, and what indicates failure.
+
+### NOT APPLICABLE
+
+Mark it **NOT APPLICABLE** and briefly explain why (and what evidence was used instead).
+
+### Prefer graphical tools in user instructions
+
+Minimise CMD/PowerShell in instructions for the user. Prefer **Postman** (requests, headers, JSON bodies, responses),
+**MySQL Workbench** (database inspection and SQL) and the **browser**. Use a terminal command only when genuinely
+necessary or substantially simpler, and then say exactly where to run it and what it does. Never expose passwords,
+tokens, signing secrets or other credentials in screenshots, logs, documentation or reports.
 
 ## Reporting after every task
 
@@ -180,8 +229,8 @@ End every implementation prompt with this report:
 5. **Architecture and implementation notes** — decisions, dependencies, API contracts, migrations, anything that
    affects future work.
 6. **Verification performed** — exact commands/tests run and their actual results; clearly list what was not verified.
-7. **Manual verification instructions** — exact PowerShell commands, URLs, UI actions, test data, expected results and
-   failure signs; or the explicit "Not applicable" statement with the reason.
+7. **Manual verification** — the classification (ESSENTIAL / OPTIONAL / NOT APPLICABLE) and the content required
+   for it by **Manual verification responsibility** above.
 8. **Remaining issues and blockers** — limitations, assumptions, manual actions required from the user.
 9. **Implementation plan update** — status/notes changed in `IMPLEMENTATION_PLAN.md`; the next eligible task and its
    prerequisites (do not start it).

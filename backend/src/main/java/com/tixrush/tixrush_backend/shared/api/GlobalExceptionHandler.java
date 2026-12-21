@@ -15,9 +15,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.ObjectError;
@@ -52,8 +55,11 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  * <p>All responses pass through {@link #createResponseEntity}, the single place where common properties are added:
  * {@code code} and {@code correlationId} (T011).
  *
- * <p>Scope: only exceptions thrown inside Spring MVC handler processing reach this class. Errors raised in servlet
- * filters (e.g. Spring Security in T014) must produce ProblemDetails in their own entry points.
+ * <p>Scope: only exceptions thrown inside Spring MVC handler processing reach this class. Spring Security rejects
+ * requests in a servlet filter, before MVC; its 401/403 responses are produced by
+ * {@code shared.security.ProblemDetailSecurityHandler}, which routes a {@link BusinessException} through Spring MVC's
+ * exception resolvers to this class, so the format is identical. Security exceptions raised during MVC handling are
+ * rethrown to that filter chain ({@link #rethrowSecurityException}).
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
@@ -71,11 +77,29 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             .comparing(FieldValidationError::field)
             .thenComparing(FieldValidationError::message);
 
+    /** RFC 9110 requires a challenge on every 401; the API authenticates with bearer tokens (decision D-06). */
+    public static final String BEARER_CHALLENGE = "Bearer";
+
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<Object> handleBusinessException(BusinessException ex, WebRequest request) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(ex.status(), ex.getMessage());
         body.setProperty(CODE_PROPERTY, ex.errorCode().name());
-        return handleExceptionInternal(ex, body, new HttpHeaders(), ex.status(), request);
+        HttpHeaders headers = new HttpHeaders();
+        if (ex.status() == HttpStatus.UNAUTHORIZED) {
+            headers.set(HttpHeaders.WWW_AUTHENTICATE, BEARER_CHALLENGE);
+        }
+        return handleExceptionInternal(ex, body, headers, ex.status(), request);
+    }
+
+    /**
+     * Spring Security exceptions raised during MVC handling (e.g. by method security) are not errors of this handler:
+     * rethrowing them lets them propagate to Spring Security's {@code ExceptionTranslationFilter}, whose
+     * {@code ProblemDetailSecurityHandler} answers 401/403 (and decides between them). Without this method the
+     * catch-all below would turn them into a 500.
+     */
+    @ExceptionHandler({AccessDeniedException.class, AuthenticationException.class})
+    void rethrowSecurityException(RuntimeException ex) {
+        throw ex;
     }
 
     @ExceptionHandler(Exception.class)

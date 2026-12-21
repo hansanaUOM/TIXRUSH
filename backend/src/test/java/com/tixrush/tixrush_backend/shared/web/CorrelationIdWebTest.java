@@ -14,6 +14,7 @@ import com.tixrush.tixrush_backend.shared.api.GlobalExceptionHandler;
 import com.tixrush.tixrush_backend.shared.error.ConflictException;
 import com.tixrush.tixrush_backend.shared.error.ErrorCode;
 import com.tixrush.tixrush_backend.shared.error.NotFoundException;
+import com.tixrush.tixrush_backend.shared.security.SecurityConfiguration;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -28,6 +29,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -44,7 +46,10 @@ import org.springframework.web.bind.annotation.RestController;
  * applied by MockMvc. Requests go to a test-only controller nested in this class.
  */
 @WebMvcTest(controllers = CorrelationIdWebTest.CorrelationTestController.class)
-@Import(CorrelationIdWebTest.CorrelationTestController.class)
+// T014: the real security filter chain applies; requests run as an authenticated user, because this test is
+// about error/correlation handling, not access rules (those are covered by SecurityConfigurationWebTest).
+@Import({CorrelationIdWebTest.CorrelationTestController.class, SecurityConfiguration.class})
+@WithMockUser
 @ExtendWith(OutputCaptureExtension.class)
 class CorrelationIdWebTest {
 

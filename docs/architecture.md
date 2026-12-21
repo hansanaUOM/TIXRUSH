@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-19 (T013).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T020).
 
 ## 1. Style: modular monolith
 
@@ -16,17 +16,17 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T013)
+### Current implementation state (T020)
 
 | Exists now | Added by later tasks |
 |---|---|
 | The 11 module packages, each with a `package-info.java` stating its responsibility and boundary | Sub-packages (`api`, `application`, `domain`, `infrastructure`) when a module gets its first code |
-| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation | Security (T014–T017), outbox (T043) |
+| Shared kernel: UTC `Clock` bean, `tixrush.*` properties root, datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`) and the `users` table (`V2`, T013) | Further module tables (catalogue from T021) |
-| `identity.domain`: `User` entity, `Role`, `UserStatus`, `EmailAddress` value type (+ JPA converter); `identity.infrastructure.UserRepository` (T013) | Identity `application` services and `api` (T015 onwards) |
-| Actuator `health` and `info` endpoints | `/api/v1` business endpoints (first one in T015) |
+| `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
 
-No module has endpoints or application services yet; `identity` is the only module with persistence code.
+`identity` is the only module with code; all other modules are still package skeletons.
 
 ## 2. Modules
 
@@ -53,7 +53,7 @@ Each module grows these sub-packages only when it needs them:
 
 | Sub-package | Contains | May depend on |
 |---|---|---|
-| `api` | REST controllers, request/response DTOs (Java records), input validation | own `application`; `shared` |
+| `api` | REST controllers, request/response DTOs (Java records), input validation | own `application`; read-only use of own `domain` value types, enums and constants for validation and mapping (e.g. `EmailAddress`, `User.DISPLAY_NAME_MAX_LENGTH`; never entities' state changes or repositories); `shared` |
 | `application` | Services: use cases, `@Transactional` boundaries (kept short), orchestration; the module's **public interface** for other modules | own `domain` and `infrastructure`; other modules' `application`; `shared` |
 | `domain` | Entities, enums, state machines, business rules | `shared` only |
 | `infrastructure` | Spring Data repositories, SQL, external adapters (e.g. simulated payment provider) | own `domain`; `shared` |
@@ -138,14 +138,283 @@ business rules.
 
 | Correlation IDs | `shared.web.CorrelationIdFilter` (T011) | Every request gets an ID: a valid client `X-Correlation-Id` (`[A-Za-z0-9._-]{1,64}`, one header) or a new UUID. It is returned in the `X-Correlation-Id` response header and ProblemDetail `correlationId`, and put in MDC key `correlationId`, so log lines show `[correlationId=...]` (or a JSON field with `LOG_STRUCTURED_FORMAT`). MDC is request-thread scoped; async/scheduled work must propagate it deliberately. |
 
-Planned additions: the transactional outbox (T043) and a `PageResponse` DTO (D-04).
-Errors raised in servlet filters (Spring Security, T014) do not pass through the global handler and must write the
-same ProblemDetail format themselves.
+| Security baseline | `shared.security.SecurityConfiguration`, `ProblemDetailSecurityHandler`, `CorsProperties`, `PasswordEncoderConfiguration` (T014), `JwtConfiguration`, `JwtProperties` (T016), `JwtRoleAuthoritiesConverter`, `CurrentUser` (T017) | Stateless filter chain, public-path and role rules, CORS, 401/403 ProblemDetails, the application's `PasswordEncoder`, JWT signing key/encoder/decoder, bearer-token authentication, role authorities and the current user id. See §6. |
 
-## 6. HTTP request flow
+`shared.api.PageResponse` (T019, D-04) is the response of every paginated endpoint: `{content, page, size, totalElements, totalPages}`; `page` is 0-based (default 0), `size` defaults to 20 and is limited to 1–100; out-of-range values get `400 VALIDATION_FAILED` (not clamped). Spring Data's `Page` is never serialised.
+
+Planned additions: the transactional outbox (T043).
+
+## 6. Security baseline (T014), bearer tokens (T016), roles (T017) and API docs (T020)
+
+One stateless `SecurityFilterChain` (`shared.security.SecurityConfiguration`) protects the whole backend.
+
+- **Secure by default.** Public: `GET /actuator/health`; any method under `/api/v1/auth/**` (registration and login,
+  T015/T016); `GET` only on `/api/v1/events`, `/api/v1/events/**`, `/api/v1/flash-sales`, `/api/v1/flash-sales/**`;
+  and servlet ERROR dispatches, so an error raised while handling an already-authorised request is rendered rather
+  than turned into a 401. **Everything else requires authentication**, including `/actuator/info`, other HTTP methods
+  on the catalogue paths, and unknown paths (unauthenticated callers get 401, not 404).
+- **Role rules (T017, plan §5.1),** every HTTP method, evaluated in this order before the public rules:
+  - `/api/v1/admin/**` (including `/api/v1/admin` itself) → `ROLE_ADMIN` only;
+  - `/api/v1/organiser/**` → `ROLE_ORGANISER` only. An admin is **not** an organiser: no project requirement gives
+    admins organiser access, so there is no role hierarchy;
+  - `/api/v1/users/me` → any authenticated user.
+
+  The rules cover the whole namespaces, so an unmapped path inside them gives a wrong role `403` (not `404`), and
+  a future endpoint there is protected without further configuration. Similar names (`/api/v1/administrators`)
+  are outside the namespaces. No token → `401`; valid token but wrong role → `403 ACCESS_DENIED`.
+- **Bearer JWT authentication (T016)** via Spring Security's OAuth2 Resource Server. The `Authorization: Bearer`
+  header is verified by `JwtConfiguration`'s decoder:
+  - **HS256 only**, so `alg: none` and other algorithms are rejected.
+  - Signature checked with the `JWT_SECRET` key.
+  - `exp` and `sub` required.
+  - Expiry checked against the application's UTC `Clock`, with Spring's default 60 s skew.
+
+  A valid token authenticates the request as principal `sub`, the user id. Its authorities (T017) are Spring
+  Security 7's factor marker `FACTOR_BEARER` (added by Spring's `JwtAuthenticationConverter`) plus **one** role
+  authority from `JwtRoleAuthoritiesConverter`: `CUSTOMER`/`ORGANISER`/`ADMIN` → `ROLE_CUSTOMER`/`ROLE_ORGANISER`/
+  `ROLE_ADMIN`. This is an allow-list of exact names, not a prefixing rule: a missing, non-string, lower-case,
+  pre-prefixed or unknown `role` value gives no role authority (such a token reaches only authentication-only
+  endpoints). `scope`/`scp` claims are ignored. The names repeat `identity.domain.Role` because `shared` must not
+  depend on `identity`; a unit test keeps the two lists equal. The role is trusted only because the signature was
+  verified; it is the database role at login time, so a role change takes effect at the next login.
+
+  **Current user:** `shared.security.CurrentUser.id()` is the one place that reads the caller's id (the `sub` of an
+  authenticated `JwtAuthenticationToken`). Without one, or with a `sub` that is not a positive number, it throws
+  `AuthenticationCredentialsNotFoundException`, which the security chain answers with the usual 401.
+
+  Missing, malformed, expired, tampered or wrongly signed tokens all get the **same** `401 UNAUTHENTICATED`
+  ProblemDetail. `ProblemDetailSecurityHandler` is installed on the resource server too; otherwise Spring's
+  `BearerTokenAuthenticationEntryPoint` would answer with an empty body, which a negative test confirmed.
+
+  Tokens are read from the header only (never query or form parameters), and are **ignored on `/api/v1/auth/**`**,
+  so a stale token can never block registration or login.
+
+  `JWT_SECRET` must be base64 of at least 32 random bytes, validated at startup with a safe message. Encoder,
+  decoder and key live in `shared.security` because the chain and `identity` both need them.
+- **Stateless:** `SessionCreationPolicy.STATELESS`, request cache disabled, no session cookie.
+- **CSRF disabled, deliberately.** CSRF abuses credentials the browser attaches automatically (session cookies,
+  HTTP Basic). This API accepts only an explicit `Authorization: Bearer` header, which a cross-site page cannot make
+  the browser send, and it issues no cookies. If the API ever accepted cookie authentication directly, CSRF
+  protection would have to be re-enabled. The frontend's cookie (D-07) belongs to the Next.js server, which calls this
+  API with a bearer header.
+- **No Spring login of its own.** Form login, HTTP Basic and logout are disabled. Boot's
+  `UserDetailsServiceAutoConfiguration` is excluded (`spring.autoconfigure.exclude`), because it would otherwise
+  create an in-memory user and log a generated password. No default user or password exists.
+- **401/403 as ProblemDetails, with dedicated handlers.** Spring Security rejects requests inside a servlet filter,
+  before the `DispatcherServlet`, so `@RestControllerAdvice` never sees them. `ProblemDetailSecurityHandler`
+  (`AuthenticationEntryPoint` + `AccessDeniedHandler`) therefore passes a `BusinessException(UNAUTHENTICATED |
+  ACCESS_DENIED)` to Spring MVC's `HandlerExceptionResolver`, which runs `GlobalExceptionHandler`. That way the format
+  is built in one place and is identical: same fields, `code`, and the `correlationId` of `CorrelationIdFilter`.
+  Every 401 carries exactly one `WWW-Authenticate: Bearer`, added by `GlobalExceptionHandler` for any 401
+  `BusinessException` (security 401s and the login's `INVALID_CREDENTIALS` alike). Detail texts are fixed and generic. `AccessDeniedException` /
+  `AuthenticationException` raised *during* MVC handling (e.g. future method security) are rethrown by
+  `GlobalExceptionHandler` so the security chain answers them, instead of becoming a 500.
+- **Filter order.** `CorrelationIdFilter` (`HIGHEST_PRECEDENCE + 10`) runs before the security filter chain (Boot's
+  default order -100), so the 401/403 already carry the request's correlation ID. No second ID is generated.
+- **CORS** applies to `/api/**`, from `tixrush.cors.allowed-origins` ← `CORS_ALLOWED_ORIGINS` (default
+  `http://localhost:3000`). Exact origins only: wildcards, paths and malformed values fail startup. No credentials.
+  Methods `GET, HEAD, POST, PUT, PATCH, DELETE`. Request headers `Authorization, Content-Type, Accept,
+  X-Correlation-Id, Idempotency-Key`. Exposed headers `X-Correlation-Id, Location`. Preflight max-age 1 h.
+  Preflights are answered by the CORS filter before authentication. Requests from disallowed origins get a plain
+  `403 Invalid CORS request` from Spring's CORS processor, not a ProblemDetail.
+- **Passwords.** `PasswordEncoderConfiguration` provides a `DelegatingPasswordEncoder` with only the `bcrypt` id.
+  Output is `{bcrypt}$2a$10$...`, always 68 characters, which fits `users.password_hash` VARCHAR(255). The factory
+  method `PasswordEncoderFactories.createDelegatingPasswordEncoder()` was not used: it also accepts legacy ids such as
+  `{noop}` (plain text) or `{MD5}` when matching. BCrypt rejects passwords over **72 bytes** (UTF-8), so registration
+  must limit bytes, not just characters.
+
+### 6.1 API documentation: OpenAPI and Swagger UI (T020)
+
+**Library:** springdoc-openapi **3.3.0** (`springdoc-openapi-starter-webmvc-ui`; swagger-core 3.0, Swagger UI 5.36,
+Jackson 3). Chosen from evidence, not assumption: springdoc's compatibility matrix maps Spring Boot 4.2.x to 3.2.1–3.3.x,
+the 3.3.0 release notes say "Spring Boot 4.2.x line (built on Spring Boot 4.2.0)", and its parent POM is
+`spring-boot-starter-parent` 4.2.0. Boot is not managed by springdoc here; the project stays on 4.2.1. The version is
+pinned in `pom.xml` (`springdoc-openapi.version`).
+
+**Off by default.** `application.properties` sets `springdoc.api-docs.enabled=false` and
+`springdoc.swagger-ui.enabled=false`: springdoc registers no endpoints, and `SecurityConfiguration` adds no permit
+rule. So `/v3/api-docs` and `/swagger-ui/**` fall under "authenticated" (`401` without a token, `404` with one). The
+only switch is the Spring profile **`api-docs`** (`application-api-docs.properties`, local development only), which
+turns both on. `SecurityConfiguration` reads the same property (`springdoc.api-docs.enabled`) and only then permits
+**`GET`** on `/v3/api-docs`, `/v3/api-docs/**`, `/swagger-ui.html` and `/swagger-ui/**`. Nothing else becomes public;
+`/api/**` keeps every rule.
+
+**Document contents** (`shared.api.OpenApiConfiguration`, loaded only when enabled):
+- `info`: "TixRush API", version `v1`, a short description including how to authenticate.
+- One security scheme, `bearerAuth`: `type: http`, `scheme: bearer`, `bearerFormat: JWT`. It is the global default
+  requirement, so Swagger UI's **Authorize** sends `Authorization: Bearer <token>` on protected operations.
+- Operations that the filter chain makes public (`/api/v1/auth/**`, `GET` catalogue paths) get `security: []`. An
+  `OpenApiCustomizer` matches them with the same `SecurityConfiguration` constants, so the docs cannot drift from the
+  real rules.
+- Only `/api/**` is documented (`springdoc.paths-to-match`); Actuator is not.
+
+**Swagger UI settings:**
+- Page title "TixRush API" (`document-title`).
+- `persist-authorization=false`: the token stays in the tab's memory, not in `localStorage`.
+- `validator-url=none`: the browser never sends the specification to the public swagger.io validator.
+
+No secret is part of the document, and no endpoint was added or changed.
+
+## 7. Identity: registration (T015) and login (T016)
+
+`POST /api/v1/auth/register` (public under `/api/v1/auth/**`):
+
+1. **`RegistrationController`** (`identity.api`) binds `RegisterRequest {email, password, displayName}` and validates it
+   (`@Valid`). Surrounding whitespace is stripped from `email` and `displayName`; the password is used exactly as sent.
+   Unknown JSON properties (e.g. `"role": "ADMIN"`) are not bound to anything.
+   - `email`: `@NotBlank`, `@Email`, `@StorableEmailAddress` (at most 254 characters **after** `EmailAddress`
+     normalisation, which lower-cases and can lengthen a string, e.g. `İ` → `i̇`).
+   - `password`: `@NotBlank`, `@PasswordLength`: at least **8 characters** (Unicode code points) and at most
+     **72 bytes in UTF-8**, BCrypt's input limit (`PasswordEncoderConfiguration.MAX_PASSWORD_BYTES`). The two limits
+     are different units: 72 ASCII characters are 72 bytes, but 37 `é` (37 characters) are 74 bytes and are rejected.
+     Never trimmed or truncated.
+   - `displayName`: `@NotBlank`, at most 100 characters (`User.DISPLAY_NAME_MAX_LENGTH`).
+   - Failures → `400 VALIDATION_FAILED` with `errors[{field,message}]`; the service is never called.
+2. **`UserRegistrationService.registerCustomer`** (`identity.application`, one short `@Transactional`):
+   `EmailAddress.of` → `PasswordEncoder.encode` (`{bcrypt}`, 68 chars) → `new User(..., Role.CUSTOMER,
+   Instant.now(clock))` → `saveAndFlush`. The use case has **no role parameter**, so a client cannot choose a role.
+3. **Duplicates are decided by MySQL only** (`uk_users_email`, case-insensitive on the normalised email). There is no
+   "exists?" pre-check (racy). `UserConstraintViolations.isDuplicateEmail` inspects the
+   `DataIntegrityViolationException`: Hibernate's `ConstraintViolationException` with kind `UNIQUE` and constraint
+   name `users.uk_users_email` (fallback for plain JDBC: MySQL error 1062 whose message names that key). Only that
+   case becomes `ConflictException(EMAIL_ALREADY_REGISTERED)` → `409`. A duplicate on another key is also MySQL 1062,
+   so the error code alone is not used. Any other integrity failure is rethrown → generic `500 INTERNAL_ERROR`.
+4. Response `201` `UserResponse {id, email, displayName, role, status, createdAt}`: no password, no hash, no
+   `Location` header (there is no `/users/{id}` resource; the caller's own account is `/users/me`, T017).
+
+Logging: the new user's id at INFO. Emails, passwords and hashes are never logged.
+Known limitation: the 409 reveals whether an email is registered (account enumeration). It is accepted by the plan's
+API contract; rate limiting of auth endpoints is planned separately (P7).
+
+### 7.1 Login and token issuance (T016)
+
+`POST /api/v1/auth/login` `{email, password}` (public; bearer tokens ignored on this path):
+
+1. **`LoginController`** checks that both fields are present (`400 VALIDATION_FAILED` otherwise). There are
+   deliberately no format or length rules: a malformed value simply cannot match an account.
+2. **`LoginService`** (not `@Transactional`: one lookup, and the slow BCrypt check must not hold a DB connection):
+   - `EmailAddress.of(raw)` → `UserRepository.findByEmail`. Normalisation is identical to registration.
+   - `PasswordEncoder.matches`. Unknown email, malformed or over-long email, wrong password, and passwords over 72
+     UTF-8 bytes (which BCrypt can't process) all give the same `401 INVALID_CREDENTIALS` with the same body.
+   - For an unknown email, one BCrypt comparison against a dummy hash still runs, so response time doesn't reveal
+     whether the email exists.
+   - **Only after** a correct password is the status checked: `SUSPENDED` → `403 ACCOUNT_SUSPENDED`, no token. A
+     suspended account with a wrong password gets the normal 401, which doesn't reveal the suspension.
+3. **`AccessTokenIssuer`** signs an HS256 JWT with exactly the plan's claims:
+   - `sub`: the user id.
+   - `role`: the role **stored in the database**; the request has no role input.
+   - `iat` / `exp`: from the injected `Clock`, in whole seconds; `exp = iat + tixrush.jwt.access-token-ttl`
+     (default 60 min).
+
+   No email, name or status goes in the token, which is only base64-encoded, not encrypted.
+4. Response `200 {accessToken, tokenType: "Bearer", expiresAt}` with Spring Security's `Cache-Control: no-store`.
+   There's no refresh token or logout (D-06): log in again after expiry.
+
+**Logging:** only user ids, e.g. `Login succeeded, user id=…`. Emails, passwords, tokens and the secret are never
+logged; `toString()` of the request, response, token and properties classes hides them.
+
+**Known limitations:**
+- A suspended user's existing tokens stay valid until they expire (≤ 60 min; T019 documents this).
+- No rate limiting on login yet (P7).
+
+### 7.2 Current user profile (T017)
+
+`GET /api/v1/users/me` (any authenticated role):
+
+1. **`CurrentUserController`** has no id parameter: the user is `CurrentUser.id()`, the verified token's `sub`. Query
+   parameters or headers such as `id`, `userId` or `X-User-Id` are ignored, and there is no `/users/{id}` endpoint.
+2. **`UserProfileService.getProfile(id)`** (read-only transaction) → `UserRepository.findById` → the same safe
+   `RegisteredUser`/`UserResponse` as registration: `{id, email, displayName, role, status, createdAt}`. No password
+   hash, `updatedAt` or token. `Cache-Control: no-store` from Spring Security.
+3. An account deleted while its token is still valid → `404 NOT_FOUND` ("The user account was not found."), not a 500.
+
+`role` and `status` come from the **database**, so they can differ from the token's `role` claim after a role change
+until the next login. A suspended user's still-valid token can read its own profile (status `SUSPENDED`); see the
+T016 limitation above. No profile update in v1 (FR-04 is a Should).
+
+### 7.3 First administrator and organiser provisioning (T018)
+
+**Admin bootstrap.** `identity.api.AdminBootstrapRunner` (an `ApplicationRunner`, so it runs once per startup after
+Flyway) reads `tixrush.identity.admin-bootstrap.email`/`.password`, which `application.properties` fills from the
+optional `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD`. It sits in `api` because, like a controller, it validates
+external input: it applies `RegisterRequest`'s exact Bean Validation rules (email format and 254 characters after
+normalisation; password 8+ characters and at most 72 UTF-8 bytes; email stripped, password used exactly as given).
+
+| Configuration | Result |
+|---|---|
+| Neither set (or both blank) | Nothing happens; normal startup. |
+| Only one set | Startup fails: "Admin bootstrap is only partially configured … Missing or blank: <variable>." |
+| Invalid email or password | Startup fails, naming the variable and the rule, never the value. |
+| Valid, an `ADMIN` account already exists | Nothing happens. Existing accounts are never modified (no email, password, role or status change), so restarts with the same, different or removed settings are no-ops. |
+| Valid, no `ADMIN`, email unused | `AdminBootstrapService` creates one account: role `ADMIN`, status `ACTIVE`, display name `Administrator`, `{bcrypt}` hash from the application's `PasswordEncoder`. Logs id and email only. |
+| Valid, no `ADMIN`, email belongs to a non-admin account | Startup fails ("… already belongs to an existing non-admin account …"). The account is not promoted and its password is not touched. |
+
+The insert is one short transaction (`saveAndFlush`); hashing happens before it. **Concurrency:** check ("any admin?")
+and insert are not atomic. Simultaneous starts with the *same* email still create one account: `uk_users_email`
+admits one insert, and the loser finds an `ADMIN` with that email and treats bootstrap as done (tested with 6
+concurrent calls). Simultaneous first starts with *different* emails could create two admins; no schema constraint
+limits the number of admins, and v1 runs one backend instance, so none was added (it would need a migration).
+The `test` profile blanks both settings, so a developer's `backend/.env` never creates accounts during tests.
+
+**Role changes (Q-04).** Organisers are existing customer accounts promoted by an administrator; there is no organiser
+self-registration. `PATCH /api/v1/admin/users/{id}/role` `{"role": "ORGANISER" | "CUSTOMER"}`:
+
+1. `/api/v1/admin/**` admits only `ROLE_ADMIN` (T017): other roles `403`, no/invalid token `401`.
+2. **`ChangeRoleRequest`** accepts exactly `CUSTOMER` or `ORGANISER` (`@Pattern` on a `String`, so `ADMIN`, unknown
+   names or other spellings give `400 VALIDATION_FAILED` with `errors[{field: "role"}]`, not a JSON parse error).
+   Other JSON properties (email, password, status, …) are not bound. Malformed JSON / non-numeric id → `400
+   INVALID_REQUEST`.
+3. **`UserRoleService.changeRole(CurrentUser.id(), id, role)`** (one transaction):
+   - `ADMIN` is never assignable (also enforced here, `403`): the bootstrap is the only way to create an admin.
+   - Own account → `403 ACCESS_DENIED` "Administrators cannot change their own role." (prevents self-lock-out).
+   - Unknown id → `404 NOT_FOUND`.
+   - Target is another `ADMIN` → `403 ACCESS_DENIED`: admins cannot be created through the API, so demoting one could
+     not be undone through it.
+   - Otherwise `User.changeRole` (sets role and `updatedAt`; same role = no change). Logged: target id, old and new
+     role, admin id.
+4. `200` with the target's `UserResponse` (same 6 safe fields as registration and `/users/me`).
+
+**Tokens are not updated.** The `role` claim is written at login, so the changed user keeps their old role in
+existing tokens until they expire (≤ 60 min) and must log in again for the new one. There is no revocation or
+refresh (D-06). `/users/me` already shows the new database role.
+
+### 7.4 Admin user management (T019)
+
+All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles `403`, no/invalid token `401`).
+`identity.api.AdminUserController` → `identity.application.UserManagementService`.
+
+**`GET /api/v1/admin/users?page&size&query&role`** → `200` `PageResponse<UserResponse>` (the 6 safe fields; no hash).
+- `page` ≥ 0 (default 0), `size` 1–100 (default 20); `query` at most 254 characters; `role` exactly `CUSTOMER`,
+  `ORGANISER` or `ADMIN` (empty = all). Violations → `400 VALIDATION_FAILED` with `errors[].field` = the parameter;
+  non-numeric `page`/`size` → `400 INVALID_REQUEST`.
+- **Filtering and paging happen in MySQL** (`UserRepository.search`, a native query with `LIMIT/OFFSET` and a separate
+  `COUNT(*)`), ordered by `id` (oldest first, stable across pages). Nothing is paginated in Java.
+- **Search:** the stripped `query` must occur as a contiguous substring of the email **or** the display name. `%`,
+  `_` and `!` are matched literally (escaped with `!`, the `LIKE ... ESCAPE` character). Case and accents follow the
+  column collations: email `utf8mb4_0900_as_ci` (case-insensitive, accent-sensitive), display name
+  `utf8mb4_0900_ai_ci` (case- and accent-insensitive, so `jose` finds "José"). `query` and `role` combine with AND.
+- **No new index:** a leading-wildcard `LIKE` cannot use a B-tree index and `role` has three values, so an index would
+  not help at this size; revisit with real data volumes (full scan of `users` per request).
+
+**`POST /api/v1/admin/users/{id}/suspend`** and **`/reactivate`** (no body) → `200` `UserResponse`.
+- `User.suspend(now)` / `reactivate(now)` change only `status` and `updatedAt`; role, email, password and name are
+  kept; nothing is deleted. Repeating either is an idempotent `200` that changes nothing (not even `updated_at`).
+- Own account → `403 ACCESS_DENIED` "Administrators cannot change the status of their own account." (both actions: a
+  suspended admin's still-valid token must not undo its own suspension). Another `ADMIN` cannot be suspended →
+  `403 ACCESS_DENIED` (admins are managed only by the bootstrap; otherwise two admins could suspend each other with
+  still-valid tokens and lock the platform out). Reactivating an admin suspended outside the API is allowed. Unknown id
+  → `404 NOT_FOUND`.
+- **Row lock:** suspension, reactivation and role changes (T018) load the user with `findByIdForUpdate`
+  (`SELECT ... FOR UPDATE`) in their transaction. Hibernate writes every column on update, so without the lock a
+  concurrent role change and suspension of the same user could overwrite each other (tested: both changes persist).
+
+**Effect on authentication.** A suspended user cannot log in (`403 ACCOUNT_SUSPENDED`, T016) until reactivated. Neither role changes nor suspensions revoke tokens that were already issued: they stay valid until they expire (60 minutes by default, D-06; no revocation in v1). A suspended user's existing token therefore keeps working (e.g. `/users/me` shows
+`status: SUSPENDED`) until expiry; short TTL is the mitigation.
+
+## 8. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
-yet. Only Actuator's `/actuator/health` and `/actuator/info` exist today.
+yet. Only Actuator's `/actuator/health` (public) and `/actuator/info` (authentication required) exist today.
 
 ```mermaid
 sequenceDiagram
@@ -158,7 +427,7 @@ sequenceDiagram
 
     B->>N: page request / form action
     N->>F: REST /api/v1/... + JWT bearer (T064)
-    F->>F: correlation ID + MDC, JWT authentication + role check (T014-T017)
+    F->>F: correlation ID + MDC, JWT authentication + role check (T014–T017)
     F->>C: dispatched request
     C->>C: bind + validate DTO
     C->>S: call use case with validated input
@@ -171,8 +440,9 @@ sequenceDiagram
 
 1. The browser talks to the **Next.js** frontend. Next.js Server Components and thin Route Handlers call the backend
    over REST and attach the user's JWT (D-07, confirmed in T064). Next.js never talks to MySQL.
-2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC) and, from T014,
-   Spring Security JWT authentication with role rules (D-06).
+2. **Servlet filters** run first: the correlation-ID filter (assigns the ID, response header, MDC), then the Spring
+   Security chain (T014: CORS, stateless secure-by-default rules, 401/403 ProblemDetails; T016: JWT bearer authentication; T017:
+   role authorities and URL role rules, D-06). See §6.
 3. The owning module's **controller** binds the JSON body to a DTO and validates it (Bean Validation).
 4. The **application service** applies business rules and object-ownership checks, and runs a **short transaction**.
    Stock and state changes are conditional updates whose affected-row count is checked (D-13). Slow external calls,

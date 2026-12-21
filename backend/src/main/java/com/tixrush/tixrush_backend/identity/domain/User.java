@@ -101,6 +101,58 @@ public class User {
         this.updatedAt = updated;
     }
 
+    /**
+     * Sets the user's role (T018). Which role changes are <em>allowed</em> (who may change what) is decided by the
+     * application service; this method only keeps the entity consistent. Setting the current role again changes
+     * nothing, not even {@code updatedAt}.
+     *
+     * @param newRole the new role
+     * @param now     current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @return whether the role actually changed
+     */
+    public boolean changeRole(Role newRole, Instant now) {
+        requireNonNull(newRole, "newRole");
+        Instant updated = updateTime(now);
+        if (newRole == role) {
+            return false;
+        }
+        this.role = newRole;
+        this.updatedAt = updated;
+        return true;
+    }
+
+    /**
+     * Suspends the account (T019): a suspended user cannot log in. Role and all other data stay unchanged; suspending
+     * an already suspended account changes nothing, not even {@code updatedAt}. Who may suspend whom is decided by the
+     * application service.
+     *
+     * @param now current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @return whether the status actually changed
+     */
+    public boolean suspend(Instant now) {
+        return changeStatus(UserStatus.SUSPENDED, now);
+    }
+
+    /**
+     * Reactivates a suspended account (T019); reactivating an active account changes nothing.
+     *
+     * @param now current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @return whether the status actually changed
+     */
+    public boolean reactivate(Instant now) {
+        return changeStatus(UserStatus.ACTIVE, now);
+    }
+
+    private boolean changeStatus(UserStatus newStatus, Instant now) {
+        Instant updated = updateTime(now);
+        if (newStatus == status) {
+            return false;
+        }
+        this.status = newStatus;
+        this.updatedAt = updated;
+        return true;
+    }
+
     /** Validates a modification time before any field is changed, so a rejected update leaves the user unchanged. */
     private Instant updateTime(Instant now) {
         Instant stored = toStoredPrecision(requireNonNull(now, "now"));
