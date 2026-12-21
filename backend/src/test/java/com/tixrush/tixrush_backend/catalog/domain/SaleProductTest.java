@@ -138,4 +138,58 @@ class SaleProductTest {
                     assertThat(ex.getMessage()).isEqualTo("Only draft flash sales can be edited.");
                 });
     }
+
+    // --- update (T025) ------------------------------------------------------------------------------------------------
+
+    @Test
+    void updateReplacesAllValuesAndKeepsFlashSaleAndCreationTime() {
+        SaleProduct product = new SaleProduct(SALE, "Tour Hoodie", "Black, size M.", new BigDecimal("999.99"), 50, 2,
+                NOW);
+
+        product.update("  Tour Cap ", null, new BigDecimal("1500.500"), 75, 3, NOW.plusSeconds(60));
+
+        assertThat(product.getName()).isEqualTo("Tour Cap");
+        assertThat(product.getDescription()).isNull();
+        assertThat(product.getPrice()).isEqualTo(new BigDecimal("1500.50"));
+        assertThat(product.getSellableQuantity()).isEqualTo(75);
+        assertThat(product.getPerUserLimit()).isEqualTo(3);
+        assertThat(product.getFlashSale()).isSameAs(SALE);
+        assertThat(product.getCreatedAt()).isEqualTo(Instant.parse("2026-12-21T08:00:00.123456Z"));
+        assertThat(product.getUpdatedAt()).isEqualTo(Instant.parse("2026-12-21T08:01:00.123456Z"));
+    }
+
+    @Test
+    void rejectedUpdateChangesNothing() {
+        SaleProduct product = new SaleProduct(SALE, "Tour Hoodie", null, new BigDecimal("999.99"), 50, 2, NOW);
+
+        assertThatThrownBy(() -> product.update("A", null, new BigDecimal("1.005"), 1, 1, NOW))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("price");
+        assertThatThrownBy(() -> product.update("A", null, BigDecimal.ONE, 0, 1, NOW))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sellableQuantity");
+        assertThatThrownBy(() -> product.update("A", null, BigDecimal.ONE, 1, -1, NOW))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("perUserLimit");
+        assertThatThrownBy(() -> product.update("A", " ", BigDecimal.ONE, 1, 1, NOW))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("description");
+        assertThatThrownBy(() -> product.update("A", null, BigDecimal.ONE, 1, 1, NOW.minusSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("createdAt");
+
+        assertThat(product.getName()).isEqualTo("Tour Hoodie");
+        assertThat(product.getPrice()).isEqualTo(new BigDecimal("999.99"));
+        assertThat(product.getSellableQuantity()).isEqualTo(50);
+        assertThat(product.getUpdatedAt()).isEqualTo(product.getCreatedAt());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FlashSaleStatus.class, names = {"PUBLISHED", "CANCELLED"})
+    void productsCanBeUpdatedOnlyWhileTheFlashSaleIsADraft(FlashSaleStatus status) {
+        FlashSale sale = new FlashSale(1L, "Merch Drop", null, Instant.parse("2027-01-10T10:00:00Z"),
+                Instant.parse("2027-01-10T12:00:00Z"), Instant.parse("2026-12-21T08:00:00Z"));
+        SaleProduct product = new SaleProduct(sale, "A", null, BigDecimal.ONE, 1, 1, NOW);
+        ReflectionTestUtils.setField(sale, "status", status);
+
+        assertThatThrownBy(() -> product.update("B", null, BigDecimal.TEN, 2, 2, NOW))
+                .isInstanceOfSatisfying(ConflictException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
+        assertThat(product.getName()).isEqualTo("A");
+    }
 }

@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.tixrush.tixrush_backend.catalog.domain.FlashSale;
 import com.tixrush.tixrush_backend.catalog.domain.SaleProduct;
@@ -43,6 +45,9 @@ class SaleProductRepositoryIT {
 
     @Autowired
     private DatabaseCleaner databaseCleaner;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private FlashSale sale;
 
@@ -107,6 +112,24 @@ class SaleProductRepositoryIT {
                 .extracting(SaleProduct::getId).containsExactly(hoodie, cap);
         assertThat(productRepository.findByFlashSaleIdOrderByIdAsc(other.getId())).hasSize(1);
         assertThat(productRepository.findByFlashSaleIdOrderByIdAsc(other.getId() + 1)).isEmpty();
+    }
+
+    @Test
+    void deletesAllProductsOfOneFlashSaleOnlyThenTheFlashSaleCanBeDeleted() {
+        FlashSale other = flashSaleRepository.saveAndFlush(draftFlashSale(sale.getOrganiserId(), "Other"));
+        productRepository.saveAndFlush(product(sale, "Hoodie", "999.99"));
+        productRepository.saveAndFlush(product(sale, "Hoodie", "999.99"));
+        Long kept = productRepository.saveAndFlush(product(other, "Cap", "250.00")).getId();
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+
+        Integer deleted = tx.execute(status -> productRepository.deleteByFlashSaleId(sale.getId()));
+        Integer none = tx.execute(status -> productRepository.deleteByFlashSaleId(sale.getId()));
+        flashSaleRepository.deleteById(sale.getId());
+
+        assertThat(deleted).isEqualTo(2);
+        assertThat(none).isZero();
+        assertThat(jdbcTemplate.queryForList("SELECT id FROM sale_products", Long.class)).containsExactly(kept);
+        assertThat(jdbcTemplate.queryForList("SELECT id FROM flash_sales", Long.class)).containsExactly(other.getId());
     }
 
     @Test

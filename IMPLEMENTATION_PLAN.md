@@ -338,7 +338,7 @@ A task is COMPLETED only when **all** of the following hold:
 | T022 | Organiser event draft API | Must | COMPLETED |
 | T023 | Ticket category management API | Must | COMPLETED |
 | T024 | Flash sales and sale products schema | Must | COMPLETED |
-| T025 | Organiser flash-sale draft API | Must | NOT STARTED |
+| T025 | Organiser flash-sale draft API | Must | COMPLETED |
 | T026 | Inventory pool schema with invariant constraints | Must | NOT STARTED |
 | T027 | Publish and cancel events | Must | NOT STARTED |
 | T028 | Publish and cancel flash sales | Must | NOT STARTED |
@@ -1574,7 +1574,7 @@ exist at the time). The global definition of done (§7) applies to every task in
     the next time the user starts the backend. No env var, no dependency change.
 
 #### T025 — Organiser flash-sale draft API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T022, T024
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T022, T024
 - **Objective:** Organisers create/edit draft flash sales and their products.
 - **Scope:** `/api/v1/organiser/flash-sales` CRUD (DRAFT only) + nested `/products`; reuse validation from T022 (no
   duplication — shared sale-window validator). (T024 already provides the shared domain rules
@@ -1586,6 +1586,66 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Create a flash sale with one product (price 999.99, quantity 50, limit 2) via
   `Invoke-RestMethod`; GET returns it with the product.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Flash-sale endpoints** (`catalog.api.OrganiserFlashSaleController`, `ROLE_ORGANISER` via the existing
+    `/api/v1/organiser/**` rule): `POST /api/v1/organiser/flash-sales` → `201` + `Location:
+    /api/v1/organiser/flash-sales/{id}`, `status: DRAFT`; `GET /api/v1/organiser/flash-sales?page&size` →
+    `PageResponse` (same D-04 convention and database pagination as T022, `findByOrganiserIdOrderByIdAsc`, oldest
+    first); `GET .../{id}` → `200` `OrganiserFlashSaleDetailResponse` (+ `products`, ascending id, `[]` when none; two
+    queries, no N+1); `PUT .../{id}` → `200` (full replacement of title, description and sale window; an omitted
+    description is removed); `DELETE .../{id}` → `204` (removes the draft and its products: products first with one
+    bulk `DELETE`, `SaleProductRepository.deleteByFlashSaleId`, because `fk_sale_products_flash_sale` has no cascade).
+    `OrganiserFlashSaleResponse {id, title, description, saleStartsAt, saleEndsAt, status, createdAt, updatedAt}` for
+    create/update/list (no organiser field, no products). No publish/cancel endpoint (T028).
+  - **Product endpoints** (`catalog.api.OrganiserSaleProductController`):
+    `POST /api/v1/organiser/flash-sales/{flashSaleId}/products` → `201` `SaleProductResponse {id, name, description,
+    price, sellableQuantity, perUserLimit}` (no `Location`, as T023: read through the flash-sale detail);
+    `PUT .../products/{productId}` → `200` (full replacement); `DELETE ...` → `204`.
+  - **Validation** (T022/T023 conventions): `FlashSaleRequest` — title trimmed, required, ≤ 200; description optional
+    (blank → none), ≤ 5000; `saleStartsAt`/`saleEndsAt` `ApiTimestamp` strings (offset required, converted to UTC) →
+    `400 VALIDATION_FAILED` per field; end strictly after start is the shared `CatalogRules.requireSaleWindow`
+    (through `FlashSale`) → `400 INVALID_SALE_CONFIGURATION` with the same detail as events. `SaleProductRequest` —
+    name trimmed, required, ≤ 100 (**not unique**, T024 decision: no duplicate check anywhere); description optional,
+    ≤ 5000; price exact `BigDecimal`, ≥ 0, `@Digits(10, 2)` (more decimals rejected, never rounded; trailing zeros
+    normalised, e.g. `10.500` → `10.50`); quantity and limit `Long` 1–2147483647; fractional integers → `400
+    INVALID_REQUEST` (T023's `accept-float-as-int=false`). The price normalisation moved from `TicketCategoryRequest`
+    into the shared package-private `catalog.api.PriceInput` (ticket-category behaviour unchanged).
+  - **Ownership / 404s** (as T022/T023): organiser from `CurrentUser.id()` only; body `organiserId`/`status`/`id` not
+    bound. Another organiser's flash sale and a missing one give the identical `404 NOT_FOUND` "Flash sale not
+    found." on GET/PUT/DELETE and on product create, whatever the foreign sale's status. Product PUT/DELETE → one
+    identical `404` "Sale product not found." for a missing/foreign flash sale, a missing product or a product of
+    another flash sale (`findByIdAndFlashSaleId`, after the owned flash sale was locked). Existence before state.
+  - **Draft-only + locking:** new `FlashSale.updateDraft` and `SaleProduct.update` (both call
+    `FlashSale.requireDraft()`); deletes check it in the service → `409 INVALID_STATE_TRANSITION` ("Only draft flash
+    sales can be edited."), nothing changed. Flash-sale PUT/DELETE and every product mutation first lock the owned
+    flash sale with T024's `findByIdAndOrganiserIdForUpdate` and hold the lock until commit, so they are serialised
+    with each other and with the future publish/cancel (T028), and an edit cannot write `DRAFT` back over a
+    concurrent status change.
+  - **Components:** `catalog.application` `OrganiserFlashSaleService`, `OrganiserSaleProductService`,
+    `FlashSaleDraft`, `FlashSaleDetails`, `FlashSaleWithProducts`, `SaleProductDraft`, `SaleProductDetails`;
+    `catalog.api` controllers, `FlashSaleRequest`, `SaleProductRequest`, `OrganiserFlashSaleResponse`,
+    `OrganiserFlashSaleDetailResponse`, `SaleProductResponse`, `PriceInput`. No migration (V4 already had everything),
+    no env var, dependency, error code or security-rule change.
+  - **Tests:** unit `OrganiserFlashSaleControllerTest` (23), `OrganiserSaleProductControllerTest` (27),
+    `OrganiserFlashSaleServiceTest` (11), `OrganiserSaleProductServiceTest` (8), `FlashSaleTest` (13 → 17),
+    `SaleProductTest` (12 → 16); MySQL ITs `OrganiserFlashSaleApiIT` (13), `OrganiserSaleProductApiIT` (21),
+    `FlashSaleConcurrencyIT` (4: product create/update/delete and flash-sale update/delete blocked behind a "publish"
+    holding the flash-sale lock are rejected with 409 and change nothing; a product create blocked behind a deletion
+    gets 404 and inserts nothing — no fixed sleeps, the test waits until MySQL's processlist shows the blocked
+    `SELECT ... FOR UPDATE`), `SaleProductRepositoryIT` (15 → 16: bulk delete by flash sale).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 651 tests, Failsafe 248 tests, 0 failures, errors
+    or skipped.
+  - **Claude-performed manual verification (OPTIONAL):** packaged jar on port 18080 against `tixrush_test_db` (started
+    from a scratch folder so `backend/.env` was not loaded; DB credentials from the `TEST_DB_*` values, random JWT key,
+    bootstrap admin with a random password), real HTTP: plan's manual step (flash sale + product 999.99/50/2 → GET
+    shows it with `"price":999.99`), Location, safe response, body organiser/status ignored, UTC conversion, invalid
+    window → 400 `INVALID_SALE_CONFIGURATION`, field errors, pagination, update, duplicate product names, 10.005 and
+    1.5 rejected, product update/delete, foreign/missing → identical 404s, wrong flash-sale URL → 404,
+    customer/admin → 403, no/malformed/tampered token → 401, non-DRAFT (set by SQL) → 409 on all five mutations with
+    nothing changed, delete of a draft with a product → 204 and both rows gone: 44/44 checks (two checker bugs in the
+    script's table parsing were re-checked with exact queries). No token, password or secret in the application log.
+    **First run under the CLAUDE.md data-retention rule:** the demo and verification records were left in
+    `tixrush_test_db` (see the task report); the next `.\mvnw.cmd verify` removes them (`DatabaseCleaner`).
 
 #### T026 — Inventory pool schema with invariant constraints
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T021, T024
@@ -1614,7 +1674,9 @@ exist at the time). The global definition of done (§7) applies to every task in
 #### T028 — Publish and cancel flash sales
 - **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T025, T026, T027
 - **Objective:** Same lifecycle for flash sales, reusing T027's mechanics.
-- **Scope / criteria / verification:** Mirror T027 for flash sales and products.
+- **Scope / criteria / verification:** Mirror T027 for flash sales and products. (T025 already provides
+  `FlashSaleRepository.findByIdAndOrganiserIdForUpdate` as the lock every flash-sale edit/delete and product mutation
+  takes — publish/cancel must take it too, or use a conditional status update — and `FlashSale.requireDraft()`.)
 - **Manual verification:** Publish your flash sale; `inventory_pools` gains a `SALE_PRODUCT` row.
 - **Done when:** Criteria met.
 
@@ -2432,3 +2494,4 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-21 | T022 COMPLETED: organiser event draft API (`POST/GET /api/v1/organiser/events`, `GET/PUT /api/v1/organiser/events/{id}`), owner-scoped queries (404 for other organisers' events), row lock on edit, `Event.updateDraft` and the event-start-after-sale-start rule. **§5.1 refined:** `INVALID_SALE_CONFIGURATION` 422 → 400. Times validated by `ApiTimestamp` (ISO-8601 with offset). Two identity ITs moved off `/api/v1/organiser/events` as an endpoint-less probe. No migration, env var or dependency change; no decisions changed. |
 | 2026-12-21 | T023 COMPLETED: ticket-category create/update/delete under `/api/v1/organiser/events/{eventId}/ticket-categories`, event detail includes `ticketCategories`; category mutations lock the owned parent event (T022's `findByIdAndOrganiserIdForUpdate`); `Event.requireDraft`, `TicketCategory.update`. **§5.1:** new code `DUPLICATE_TICKET_CATEGORY_NAME` (409). New `shared.persistence.UniqueConstraintViolations`. Jackson `accept-float-as-int=false` (fractional numbers for integer fields → 400). No migration, env var or dependency change; no decisions changed. |
 | 2026-12-21 | T024 COMPLETED: `V4__create_flash_sales_and_sale_products.sql`, `FlashSale`/`FlashSaleStatus`/`SaleProduct`, `FlashSaleRepository`/`SaleProductRepository`; §4.1 rows refined. **Q-05 resolved** (organiser-owned, id only, D-03). Decision: sale-product names are not unique within a flash sale (SRS establishes no such rule). Sale-window and price rules shared in `CatalogRules`. Finding: `ascii_bin` pads spaces, so V4's status CHECK compares binary values (V3's `ck_events_status` gap recorded, unchanged). No env var or dependency change; no decisions changed. |
+| 2026-12-21 | T025 COMPLETED: organiser flash-sale draft API (`POST/GET /api/v1/organiser/flash-sales`, `GET/PUT/DELETE /api/v1/organiser/flash-sales/{id}`) and products (`POST/PUT/DELETE .../flash-sales/{flashSaleId}/products[/{productId}]`); detail includes `products`; owner-scoped 404s; flash-sale edits/deletion and product mutations lock the owned flash sale (T024's `findByIdAndOrganiserIdForUpdate`); `FlashSale.updateDraft`, `SaleProduct.update`, `SaleProductRepository.deleteByFlashSaleId`; shared `catalog.api.PriceInput`. Note added to T028. CLAUDE.md: new permanent rule "OPTIONAL verification data retention" (requested by the user). No migration, env var, dependency or error-code change; no decisions changed. |

@@ -45,22 +45,7 @@ public record TicketCategoryRequest(
 
     public TicketCategoryRequest {
         name = name == null ? null : name.strip();
-        price = exactlyAtMoneyScale(price);
-    }
-
-    /**
-     * {@code 10.500} → {@code 10.50} (equal value, as {@code TicketCategory} accepts it); a value that would need
-     * rounding ({@code 10.505}) is returned unchanged so {@code @Digits} rejects it. Never rounds.
-     */
-    private static BigDecimal exactlyAtMoneyScale(BigDecimal price) {
-        if (price == null || price.scale() <= TicketCategory.PRICE_SCALE) {
-            return price;
-        }
-        try {
-            return price.setScale(TicketCategory.PRICE_SCALE); // no rounding mode: throws if digits would be lost
-        } catch (ArithmeticException needsRounding) {
-            return price;
-        }
+        price = PriceInput.exactlyAtMoneyScale(price);
     }
 
     /** Only for a request that passed validation. */

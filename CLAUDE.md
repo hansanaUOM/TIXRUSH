@@ -203,6 +203,21 @@ manual/API verification** and **user-performed verification**.
 4. Briefly explain how the user could reproduce an equivalent check with the easiest tools (prefer Postman and MySQL
    Workbench; no full procedure needed).
 
+### OPTIONAL verification data retention
+
+When Claude independently performs a verification classified as OPTIONAL, it is acceptable and preferred to leave the
+test/demo records created during that verification in the database. Do not automatically delete those records after
+verification. The purpose is to let the user inspect and understand the resulting application data.
+
+In the final report, identify the records created, their IDs and relevant details, and explain how the user can inspect
+them through the API or MySQL Workbench.
+
+This does not authorise using the wrong database. Verify the active datasource and schema before inserting anything.
+For this project, independently created verification/demo data must use `tixrush_test_db`, never `tixrush_db`, unless
+the user explicitly authorises otherwise.
+
+Do not delete existing user data or unrelated records merely to make a verification repeatable.
+
 ### Reporting ESSENTIAL verification (needs the user)
 
 1. Mark it **ESSENTIAL**; do not call the task fully verified until the user reports the results.

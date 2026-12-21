@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T024).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T025).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T024)
+### Current implementation state (T025)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -24,8 +24,8 @@ concrete reason (SRS §6.4–6.5).
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024) | Inventory pools (T026) and later module tables |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023). See §8 | Flash-sale API (T025), publish/cancel (T027/T028), public browsing (T029/T030) |
-| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019) | Organiser endpoints (T021+), further admin and `/api/v1` endpoints |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025). See §8 | Publish/cancel (T027/T028), public browsing (T029/T030) |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025) | Publish/cancel (T027/T028), the public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
 
 `identity` and `catalog` have code; all other modules are still package skeletons.
 
@@ -424,7 +424,7 @@ All under `/api/v1/admin/users`, so only `ROLE_ADMIN` reaches them (other roles 
 
 T021 added the catalogue's persistence foundation (tables, entities, repositories; this section); T022 added the
 organiser event draft API on top of it (§8.1), and T023 ticket-category management (§8.2). T024 added flash sales and
-sale products with the same conventions (§8.3).
+sale products with the same conventions (§8.3), and T025 their organiser draft API (§8.4).
 
 ```mermaid
 erDiagram
@@ -609,7 +609,7 @@ Tests: `OrganiserTicketCategoryControllerTest` (slice), `OrganiserTicketCategory
 
 T024 added the persistence for flash sales, the second kind of sale in `catalog` (Q-05: owned by organisers, like
 events). Migration `V4__create_flash_sales_and_sale_products.sql` creates only these two tables, with the same
-conventions as V3; the organiser API follows in T025 and publish/cancel in T028.
+conventions as V3; the organiser API is §8.4 (T025) and publish/cancel follows in T028.
 
 ```mermaid
 erDiagram
@@ -663,18 +663,84 @@ Design decisions:
   `'DRAFT '`, which Hibernate could not map back to the enum. `ck_flash_sales_status` therefore compares
   `CAST(status AS BINARY)`. V3's `ck_events_status` has the same gap; it is applied and left unchanged (only the
   application writes status values).
-- **No mutators yet** besides the draft guard: editing (T025) and publish/cancel (T028) arrive with their rules. The
-  sellable quantity is draft configuration, not stock; inventory pools are created on publish (T026/T028).
+- **Mutators arrive with their tasks.** T024 added only the draft guard; T025 added `FlashSale.updateDraft` and
+  `SaleProduct.update` (§8.4); publish/cancel arrive with T028. The sellable quantity is draft configuration, not
+  stock; inventory pools are created on publish (T026/T028).
 
 Tests: `FlashSaleTest`, `SaleProductTest` (entity rules), `FlashSaleRepositoryIT`, `SaleProductRepositoryIT` (every
 constraint with plain SQL that bypasses Java, FK failures, the row lock, coexistence with events/categories),
 `CatalogSchemaIT` (Flyway V1–V4, Hibernate validation of all four entities, keys, indexes, CHECKs, column definitions
 identical to the matching event/category columns) and `CatalogMigrationScriptTest` (V4 only creates its two tables).
 
+### 8.4 Organiser flash-sale draft API (T025)
+
+The flash-sale counterpart of §8.1 and §8.2, built from the same pieces: `catalog.api.OrganiserFlashSaleController` →
+`catalog.application.OrganiserFlashSaleService`, and `OrganiserSaleProductController` → `OrganiserSaleProductService`,
+both over `FlashSale` / `SaleProduct` and their repositories. Organisers only (the `/api/v1/organiser/**` rule).
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/organiser/flash-sales` | `201` + `Location`, `{id, title, description, saleStartsAt, saleEndsAt, status: DRAFT, createdAt, updatedAt}` |
+| `GET /api/v1/organiser/flash-sales?page&size` | `PageResponse` of the caller's own flash sales, ascending id, database pagination; no products |
+| `GET /api/v1/organiser/flash-sales/{id}` | the fields above + `products` (ascending id, `[]` when none); two queries, no N+1 |
+| `PUT /api/v1/organiser/flash-sales/{id}` | `200`, title, description and sale window replaced (`FlashSale.updateDraft`) |
+| `DELETE /api/v1/organiser/flash-sales/{id}` | `204`; the draft's products are removed first with one bulk `DELETE` (`SaleProductRepository.deleteByFlashSaleId`; the FK has no cascade), then the flash sale |
+| `POST /api/v1/organiser/flash-sales/{flashSaleId}/products` | `201` `{id, name, description, price, sellableQuantity, perUserLimit}` (no `Location`: read through the detail) |
+| `PUT .../products/{productId}` | `200`, all values replaced (`SaleProduct.update`) |
+| `DELETE .../products/{productId}` | `204` |
+
+**Validation** reuses the T022/T023 conventions rather than new validators: `FlashSaleRequest` is `EventRequest` without
+venue and event start (title trimmed ≤ 200, optional description ≤ 5000 with blank → none, `ApiTimestamp` times →
+UTC); `SaleProductRequest` is `TicketCategoryRequest` plus an optional description (≤ 5000). Both price requests share
+the package-private `PriceInput` normalisation (`10.500` → `10.50`, `10.505` stays and fails `@Digits`), so ticket
+categories and products accept exactly the same prices. The sale-window rule is not repeated in the API: it is
+`CatalogRules.requireSaleWindow`, reached through `FlashSale`, and yields the same `400 INVALID_SALE_CONFIGURATION`
+detail as events. Product names may repeat (T024 decision; no duplicate check, no unique key).
+
+**Ownership and 404s.** As §8.1/§8.2: the organiser is `CurrentUser.id()`; a missing and another organiser's flash
+sale give the identical `404` "Flash sale not found." (also for product creation); product updates/deletes give one
+identical `404` "Sale product not found." for a missing/foreign flash sale, a missing product or a product of another
+flash sale (`findByIdAndFlashSaleId` after the owned flash sale was found). Existence is checked before the draft rule.
+
+**Draft-only and locking.** Flash-sale PUT/DELETE and every product create/update/delete start with
+`FlashSaleRepository.findByIdAndOrganiserIdForUpdate` (owner-scoped `SELECT ... FOR UPDATE`, held until commit), then
+check `FlashSale.requireDraft()` → `409 INVALID_STATE_TRANSITION` ("Only draft flash sales can be edited."). So a
+publish/cancel (T028, which must take the same lock or change the status with a conditional update) and any draft
+mutation of the same flash sale are serialised: the later one sees the earlier one's committed result. A product
+mutation waiting behind a deletion finds no flash sale and gets `404`; an edit can never write `DRAFT` back over a
+concurrent status change. `FlashSaleConcurrencyIT` proves this deterministically with the same processlist technique
+as `TicketCategoryConcurrencyIT` (no fixed sleeps).
+
+```mermaid
+sequenceDiagram
+    participant O as Organiser
+    participant C as OrganiserSaleProductController
+    participant S as OrganiserSaleProductService
+    participant D as MySQL
+    O->>C: PUT /organiser/flash-sales/{fs}/products/{p} + JWT
+    C->>C: validate SaleProductRequest (400 on field errors)
+    C->>S: update(CurrentUser.id(), fs, p, draft)
+    S->>D: SELECT ... FROM flash_sales WHERE id = fs AND organiser_id = me FOR UPDATE
+    D-->>S: row (or none → 404)
+    S->>D: SELECT ... FROM sale_products WHERE id = p AND flash_sale_id = fs
+    D-->>S: row (or none → 404)
+    S->>S: FlashSale.requireDraft() (409) + SaleProduct.update rules
+    S->>D: UPDATE sale_products ...; COMMIT (lock released)
+    S-->>C: SaleProductDetails
+    C-->>O: 200 SaleProductResponse
+```
+
+Tests: `OrganiserFlashSaleControllerTest`, `OrganiserSaleProductControllerTest` (MVC slices behind the real security
+chain), `OrganiserFlashSaleServiceTest`, `OrganiserSaleProductServiceTest` (lock-first ordering, scoping),
+`FlashSaleTest`/`SaleProductTest` (update rules), and against MySQL `OrganiserFlashSaleApiIT`,
+`OrganiserSaleProductApiIT`, `FlashSaleConcurrencyIT` and `SaleProductRepositoryIT` (bulk delete).
+
 ## 9. HTTP request flow
 
 How a request will travel through the system once the planned tasks exist. Steps marked *(T0xx)* are not implemented
-yet. Only Actuator's `/actuator/health` (public) and `/actuator/info` (authentication required) exist today.
+yet: today the backend's REST endpoints (authentication, `/users/me`, admin user management, and the organiser event,
+ticket-category and flash-sale APIs — see README "Implemented endpoints") are called directly, not through the Next.js
+BFF, and the Actuator `health` (public) and `info` (authentication required) endpoints exist alongside them.
 
 ```mermaid
 sequenceDiagram

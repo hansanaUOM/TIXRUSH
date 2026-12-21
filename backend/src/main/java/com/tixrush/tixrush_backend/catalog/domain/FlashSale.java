@@ -36,8 +36,8 @@ import com.tixrush.tixrush_backend.shared.error.ErrorCode;
  * (T025) rejects them first.
  *
  * <p>The organiser is referenced by id only (decision D-03; foreign key {@code fk_flash_sales_organiser}); it never
- * changes. A new flash sale is always {@link FlashSaleStatus#DRAFT}. Editing (T025) and the publish/cancel transitions
- * (T028) are added by their tasks; T024 adds only the draft-only guard that products rely on. Times are UTC instants
+ * changes. A new flash sale is always {@link FlashSaleStatus#DRAFT}; only a draft can be edited ({@link #updateDraft},
+ * T025). The publish/cancel transitions are added by T028. Times are UTC instants
  * truncated to microseconds; "now" comes from the injected {@link java.time.Clock} (decision D-11). Never exposed
  * through the API (decision D-04).
  */
@@ -105,35 +105,68 @@ public class FlashSale {
         if (organiserId <= 0) {
             throw new IllegalArgumentException("organiserId must be positive");
         }
-        requireText(title, "title", TITLE_MAX_LENGTH);
-        if (description != null) {
-            requireText(description, "description", DESCRIPTION_MAX_LENGTH);
-        }
-        Instant saleStart = toStoredPrecision(requireNonNull(saleStartsAt, "saleStartsAt"));
-        Instant saleEnd = toStoredPrecision(requireNonNull(saleEndsAt, "saleEndsAt"));
-        requireSaleWindow(saleStart, saleEnd);
-        Instant created = toStoredPrecision(requireNonNull(now, "now"));
-
+        Details details = Details.validate(title, description, saleStartsAt, saleEndsAt);
         this.organiserId = organiserId;
-        this.title = title;
-        this.description = description;
-        this.saleStartsAt = saleStart;
-        this.saleEndsAt = saleEnd;
         this.status = FlashSaleStatus.DRAFT;
-        this.createdAt = created;
-        this.updatedAt = created;
+        this.createdAt = toStoredPrecision(requireNonNull(now, "now"));
+        apply(details, this.createdAt);
     }
 
     /**
-     * The draft-only rule for every change to a flash sale's editable content, including its products (a product can
-     * only be added to a draft; {@link SaleProduct}). Same contract as {@link Event#requireDraft()}: callers acting on
-     * a persisted flash sale must hold its row lock (owner-scoped {@code SELECT ... FOR UPDATE}) until they commit.
+     * Replaces all editable details of a draft flash sale (PUT semantics, T025), like {@link Event#updateDraft}.
+     * Organiser, status and creation time never change. Everything is validated before any field changes, so a
+     * rejected edit leaves the flash sale untouched.
+     *
+     * @param now current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @throws ConflictException        {@code INVALID_STATE_TRANSITION} if the flash sale is not a draft
+     * @throws BusinessException        {@code INVALID_SALE_CONFIGURATION} if the sale does not end after it starts
+     * @throws IllegalArgumentException for the other rules of the constructor, or an invalid {@code now}
+     */
+    public void updateDraft(String title, String description, Instant saleStartsAt, Instant saleEndsAt,
+            Instant now) {
+        requireDraft();
+        Details details = Details.validate(title, description, saleStartsAt, saleEndsAt);
+        Instant updated = toStoredPrecision(requireNonNull(now, "now"));
+        if (updated.isBefore(createdAt)) {
+            throw new IllegalArgumentException("now must not be before createdAt");
+        }
+        apply(details, updated);
+    }
+
+    /**
+     * The draft-only rule for every change to a flash sale's editable content: its details ({@link #updateDraft}), its
+     * deletion and its products (created, edited and removed only while the flash sale is a draft; {@link SaleProduct},
+     * T025). Same contract as {@link Event#requireDraft()}: callers acting on a persisted flash sale must hold its row
+     * lock (owner-scoped {@code SELECT ... FOR UPDATE}) until they commit.
      *
      * @throws ConflictException {@code INVALID_STATE_TRANSITION} (409) if the flash sale is not a draft
      */
     public void requireDraft() {
         if (status != FlashSaleStatus.DRAFT) {
             throw new ConflictException(ErrorCode.INVALID_STATE_TRANSITION, NOT_DRAFT_DETAIL);
+        }
+    }
+
+    private void apply(Details details, Instant updated) {
+        this.title = details.title();
+        this.description = details.description();
+        this.saleStartsAt = details.saleStartsAt();
+        this.saleEndsAt = details.saleEndsAt();
+        this.updatedAt = updated;
+    }
+
+    /** The editable details, validated and with times truncated to the stored precision. */
+    private record Details(String title, String description, Instant saleStartsAt, Instant saleEndsAt) {
+
+        static Details validate(String title, String description, Instant saleStartsAt, Instant saleEndsAt) {
+            requireText(title, "title", TITLE_MAX_LENGTH);
+            if (description != null) {
+                requireText(description, "description", DESCRIPTION_MAX_LENGTH);
+            }
+            Instant saleStart = toStoredPrecision(requireNonNull(saleStartsAt, "saleStartsAt"));
+            Instant saleEnd = toStoredPrecision(requireNonNull(saleEndsAt, "saleEndsAt"));
+            requireSaleWindow(saleStart, saleEnd);
+            return new Details(title, description, saleStart, saleEnd);
         }
     }
 

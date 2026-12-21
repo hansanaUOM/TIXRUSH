@@ -4,6 +4,9 @@ import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import com.tixrush.tixrush_backend.catalog.domain.SaleProduct;
 
@@ -26,4 +29,14 @@ public interface SaleProductRepository extends JpaRepository<SaleProduct, Long> 
      * flash sale itself is the caller's first.
      */
     Optional<SaleProduct> findByIdAndFlashSaleId(long id, long flashSaleId);
+
+    /**
+     * Deletes all products of one flash sale with a single {@code DELETE} statement and returns how many were removed
+     * (T025: deleting a draft flash sale). {@code fk_sale_products_flash_sale} has no cascade, so the products must go
+     * first. Bypasses the persistence context: callers must not keep using product entities of this flash sale loaded
+     * in the same transaction. Callers hold the flash sale's row lock and have checked that it is a draft.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("DELETE FROM SaleProduct p WHERE p.flashSale.id = :flashSaleId")
+    int deleteByFlashSaleId(@Param("flashSaleId") long flashSaleId);
 }

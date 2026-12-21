@@ -36,9 +36,9 @@ import com.tixrush.tixrush_backend.shared.error.ConflictException;
  * id and may share a name with a different description.
  *
  * <p>The sellable quantity is configuration of a draft, not stock: on publish (T028) the inventory module creates an
- * inventory pool from it (T026). A product can only be created while its flash sale is a
- * {@link FlashSaleStatus#DRAFT DRAFT} ({@link FlashSale#requireDraft()}, 409 {@code INVALID_STATE_TRANSITION}). Editing
- * and removal are added by T025.
+ * inventory pool from it (T026). A product can only be created, updated ({@link #update}) or removed while its flash
+ * sale is a {@link FlashSaleStatus#DRAFT DRAFT} ({@link FlashSale#requireDraft()}, 409 {@code INVALID_STATE_TRANSITION};
+ * removal is checked by the application service, T025).
  */
 @Entity
 @Table(name = "sale_products")
@@ -109,23 +109,57 @@ public class SaleProduct {
     public SaleProduct(FlashSale flashSale, String name, String description, BigDecimal price, int sellableQuantity,
             int perUserLimit, Instant now) {
         requireNonNull(flashSale, "flashSale").requireDraft();
-        String validName = requireText(name == null ? null : name.strip(), "name", NAME_MAX_LENGTH);
-        if (description != null) {
-            requireText(description, "description", DESCRIPTION_MAX_LENGTH);
-        }
-        BigDecimal validPrice = requirePrice(price);
-        requirePositive(sellableQuantity, "sellableQuantity");
-        requirePositive(perUserLimit, "perUserLimit");
-        Instant created = toStoredPrecision(requireNonNull(now, "now"));
-
+        Values values = Values.validate(name, description, price, sellableQuantity, perUserLimit);
         this.flashSale = flashSale;
-        this.name = validName;
-        this.description = description;
-        this.price = validPrice;
-        this.sellableQuantity = sellableQuantity;
-        this.perUserLimit = perUserLimit;
-        this.createdAt = created;
-        this.updatedAt = created;
+        this.createdAt = toStoredPrecision(requireNonNull(now, "now"));
+        apply(values, this.createdAt);
+    }
+
+    /**
+     * Replaces all values of a product of a draft flash sale (PUT semantics, T025), like
+     * {@link TicketCategory#update}. The flash sale and creation time never change. Everything is validated before any
+     * field changes, so a rejected update leaves the product untouched. The caller must hold the flash sale's row lock
+     * ({@link FlashSale#requireDraft()}).
+     *
+     * @param now current time from the injected UTC {@code Clock}; must not be before {@link #getCreatedAt()}
+     * @throws ConflictException        {@code INVALID_STATE_TRANSITION} if the flash sale is not a draft
+     * @throws IllegalArgumentException if any rule of the constructor is violated, or {@code now} is invalid
+     */
+    public void update(String name, String description, BigDecimal price, int sellableQuantity, int perUserLimit,
+            Instant now) {
+        flashSale.requireDraft();
+        Values values = Values.validate(name, description, price, sellableQuantity, perUserLimit);
+        Instant updated = toStoredPrecision(requireNonNull(now, "now"));
+        if (updated.isBefore(createdAt)) {
+            throw new IllegalArgumentException("now must not be before createdAt");
+        }
+        apply(values, updated);
+    }
+
+    private void apply(Values values, Instant updated) {
+        this.name = values.name();
+        this.description = values.description();
+        this.price = values.price();
+        this.sellableQuantity = values.sellableQuantity();
+        this.perUserLimit = values.perUserLimit();
+        this.updatedAt = updated;
+    }
+
+    /** The editable values, validated; the name stripped and the price at scale 2. */
+    private record Values(String name, String description, BigDecimal price, int sellableQuantity,
+            int perUserLimit) {
+
+        static Values validate(String name, String description, BigDecimal price, int sellableQuantity,
+                int perUserLimit) {
+            String validName = requireText(name == null ? null : name.strip(), "name", NAME_MAX_LENGTH);
+            if (description != null) {
+                requireText(description, "description", DESCRIPTION_MAX_LENGTH);
+            }
+            BigDecimal validPrice = requirePrice(price);
+            requirePositive(sellableQuantity, "sellableQuantity");
+            requirePositive(perUserLimit, "perUserLimit");
+            return new Values(validName, description, validPrice, sellableQuantity, perUserLimit);
+        }
     }
 
     public Long getId() {

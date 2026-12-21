@@ -128,6 +128,54 @@ class FlashSaleTest {
                 .hasMessage(FlashSale.NOT_DRAFT_DETAIL);
     }
 
+    // --- updateDraft (T025) -------------------------------------------------------------------------------------------
+
+    @Test
+    void updateDraftReplacesAllEditableDetailsAndKeepsIdentity() {
+        FlashSale sale = sale(7L, "Old", "Old description", SALE_START, SALE_END);
+        Instant later = NOW.plusSeconds(60);
+
+        sale.updateDraft("New", null, Instant.parse("2027-02-01T10:00:00.0000009Z"),
+                Instant.parse("2027-02-02T10:00:00Z"), later);
+
+        assertThat(sale.getTitle()).isEqualTo("New");
+        assertThat(sale.getDescription()).isNull();
+        assertThat(sale.getSaleStartsAt()).isEqualTo(Instant.parse("2027-02-01T10:00:00Z"));
+        assertThat(sale.getSaleEndsAt()).isEqualTo(Instant.parse("2027-02-02T10:00:00Z"));
+        assertThat(sale.getOrganiserId()).isEqualTo(7L);
+        assertThat(sale.getStatus()).isEqualTo(FlashSaleStatus.DRAFT);
+        assertThat(sale.getCreatedAt()).isEqualTo(Instant.parse("2026-12-21T08:00:00.123456Z"));
+        assertThat(sale.getUpdatedAt()).isEqualTo(Instant.parse("2026-12-21T08:01:00.123456Z"));
+    }
+
+    @Test
+    void rejectedUpdateDraftChangesNothing() {
+        FlashSale sale = sale(7L, "Old", "Old description", SALE_START, SALE_END);
+
+        assertInvalidWindow(() -> sale.updateDraft("New", null, SALE_END, SALE_START, NOW));
+        assertThatThrownBy(() -> sale.updateDraft(" ", null, SALE_START, SALE_END, NOW))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("title");
+        assertThatThrownBy(() -> sale.updateDraft("New", null, SALE_START, SALE_END, NOW.minusSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("createdAt");
+
+        assertThat(sale.getTitle()).isEqualTo("Old");
+        assertThat(sale.getDescription()).isEqualTo("Old description");
+        assertThat(sale.getSaleEndsAt()).isEqualTo(SALE_END);
+        assertThat(sale.getUpdatedAt()).isEqualTo(sale.getCreatedAt());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = FlashSaleStatus.class, names = {"PUBLISHED", "CANCELLED"})
+    void onlyADraftCanBeUpdated(FlashSaleStatus status) {
+        FlashSale sale = sale(1L, "T", null, SALE_START, SALE_END);
+        ReflectionTestUtils.setField(sale, "status", status);
+
+        assertThatThrownBy(() -> sale.updateDraft("Changed", null, SALE_START, SALE_END, NOW))
+                .isInstanceOfSatisfying(ConflictException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
+        assertThat(sale.getTitle()).isEqualTo("T");
+    }
+
     private static void assertInvalidWindow(ThrowingCallable creation) {
         assertThatThrownBy(creation)
                 .isInstanceOfSatisfying(BusinessException.class,
