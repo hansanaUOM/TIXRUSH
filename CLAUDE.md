@@ -91,6 +91,8 @@ responsibility**).
 - Backend modules are packages under `com.tixrush.tixrush_backend`: `shared`, `identity`, `catalog`, `inventory`,
   `reservation`, `payment`, `order`, `admission`, `notification`, `audit`, `admin`. Each module owns its tables.
   Other modules call a module through its public service/API classes, not its repositories or entities.
+  A table may have a database foreign key to another module's table (e.g. `events.organiser_id` → `users.id`), but
+  the entity maps it as a plain id (`Long`), never a JPA association to the other module's entity (T021).
   Inside a module: `api` (controllers + DTOs), `application` (services, transactions), `domain` (entities, enums,
   rules), `infrastructure` (repositories, external adapters) — only create sub-packages that are needed.
 - REST API under `/api/v1`, JSON, DTOs only (never expose JPA entities), errors as RFC 9457 `ProblemDetail` with a
@@ -142,6 +144,17 @@ responsibility**).
 - Time: store UTC (`DATETIME(6)` + `Instant`), use an injected `java.time.Clock`, render in the user's local timezone.
 - Background jobs must be idempotent and safe under retries, duplicate execution, concurrent instances and restarts
   (claim work with conditional updates or `SELECT ... FOR UPDATE SKIP LOCKED`).
+
+### Migration safety (applied migrations are immutable)
+- Before modifying an existing Flyway migration, check whether it has already been applied to **either**
+  `tixrush_db` or `tixrush_test_db` (read-only: `SELECT version, checksum FROM flyway_schema_history`). The developer's
+  backend applies migrations to `tixrush_db` whenever it starts, so a migration can be applied there mid-task.
+- A migration applied to any database must never be edited, even if the other database has not applied it yet.
+- If a schema correction is needed after a migration has been applied anywhere, create a new forward-only migration.
+- Never modify Flyway history, run Flyway `repair` or any other migration-repair command, or drop tables to work
+  around a checksum mismatch in either database without explicit user authorisation for that specific action.
+- The existing database safety rules still apply: `tixrush_db` is never used for task verification or demo-data
+  creation (use `tixrush_test_db`).
 
 ### Testing and verification
 - Add automated tests appropriate to every task. Plan tests alongside implementation.
@@ -200,6 +213,21 @@ manual/API verification** and **user-performed verification**.
 3. State the limitations of that verification.
 4. Briefly explain how the user could reproduce an equivalent check with the easiest tools (prefer Postman and MySQL
    Workbench; no full procedure needed).
+
+### OPTIONAL verification data retention
+
+When Claude independently performs a verification classified as OPTIONAL, it is acceptable and preferred to leave the
+test/demo records created during that verification in the database. Do not automatically delete those records after
+verification. The purpose is to let the user inspect and understand the resulting application data.
+
+In the final report, identify the records created, their IDs and relevant details, and explain how the user can inspect
+them through the API or MySQL Workbench.
+
+This does not authorise using the wrong database. Verify the active datasource and schema before inserting anything.
+For this project, independently created verification/demo data must use `tixrush_test_db`, never `tixrush_db`, unless
+the user explicitly authorises otherwise.
+
+Do not delete existing user data or unrelated records merely to make a verification repeatable.
 
 ### Reporting ESSENTIAL verification (needs the user)
 

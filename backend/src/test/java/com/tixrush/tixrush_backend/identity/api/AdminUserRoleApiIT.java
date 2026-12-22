@@ -239,8 +239,8 @@ class AdminUserRoleApiIT {
 
         String newToken = login("alice@example.com");
         assertThat(jwtDecoder.decode(newToken).getClaimAsString("role")).isEqualTo("ORGANISER");
-        // Allowed through the organiser rule; no organiser endpoint exists yet, hence the normal 404.
+        // Allowed through the organiser rule: the organiser's (empty) event list from T022.
         mockMvc.perform(get("/api/v1/organiser/events").header(HttpHeaders.AUTHORIZATION, "Bearer " + newToken))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
     }
 }

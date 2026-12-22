@@ -46,7 +46,8 @@ class CurrentUserApiIT {
     private static final String ME = "/api/v1/users/me";
     // An admin path without an endpoint (GET /api/v1/admin/users exists since T019, so it is not used here).
     private static final String ADMIN_PATH = "/api/v1/admin/no-endpoint-here";
-    private static final String ORGANISER_PATH = "/api/v1/organiser/events";
+    // An organiser path without an endpoint (GET /api/v1/organiser/events exists since T022, so it is not used here).
+    private static final String ORGANISER_PATH = "/api/v1/organiser/no-endpoint-here";
 
     @Autowired
     private MockMvc mockMvc;

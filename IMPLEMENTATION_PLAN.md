@@ -99,7 +99,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | D-07 | Frontend session: **Backend-for-Frontend cookie pattern** — Next.js Route Handlers perform login/logout and store the JWT in an `HttpOnly`, `SameSite=Lax` cookie; Server Components call the backend with the bearer token; Client Components call backend endpoints through a thin Next.js proxy route that only attaches the token. No business logic in Next.js. | Proposed (confirm in T064) | Keeps tokens out of JS (XSS), avoids CORS for browser calls. Alternative: token in memory + CORS. |
 | D-08 | Schema managed only by Flyway (`backend/src/main/resources/db/migration`), `ddl-auto=validate` once Flyway exists. | Accepted | SRS §7.1. |
 | D-09 | Primary keys `BIGINT AUTO_INCREMENT`. Object access is protected by ownership checks, not ID obscurity. Ticket references are random, unguessable strings (≥128 bits). | Accepted | Simplicity; IDOR handled by authorisation (T085). |
-| D-10 | Money `DECIMAL(12,2)` / `BigDecimal`; single platform currency from config `tixrush.currency` (default to be confirmed — Q-02). Prices are snapshotted onto reservations/orders. | Accepted | SRS §7.1. |
+| D-10 | Money `DECIMAL(12,2)` / `BigDecimal`; single platform currency from config `tixrush.currency` (**default `LKR`**, Q-02 resolved in T021; ISO 4217 code in the cross-cutting `shared.config.TixrushProperties`; no currency column on amounts; startup fails for unknown codes or currencies with more than 2 decimal places). Prices are snapshotted onto reservations/orders. | Accepted | SRS §7.1. |
 | D-11 | Time: UTC everywhere (`DATETIME(6)`, `Instant`, `hibernate.jdbc.time_zone=UTC`), injected `Clock` bean for testability. | Accepted | SRS §2.4. |
 | D-12 | **Inventory pool** table owned by `inventory`, one pool per ticket category / sale product, created when the event/flash sale is **published**. Columns `total_quantity`, `available_quantity`, `held_quantity`, `sold_quantity` with CHECK constraints (`>= 0` and `available + held + sold = total`). | Accepted | DB-enforced version of the SRS §4.1 invariant. Quantities are editable only while DRAFT. |
 | D-13 | Allocation = single conditional `UPDATE` (`available -= q, held += q WHERE id = ? AND status = 'ACTIVE' AND available >= q`), affected-rows check, inside a short transaction that also inserts the reservation. Confirm/release are also conditional updates. No pessimistic table locks, no Redis locks. | Accepted | SRS §4.3. |
@@ -115,6 +115,7 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | D-23 | Observability: Actuator (health, info; metrics secured), Spring Boot structured console logging, `X-Correlation-Id` header + MDC; Micrometer custom metrics (Should). | Accepted | NFR-07. |
 | D-24 | Docker, Compose, hosting deferred to P12. CI uses GitHub-hosted runners (a MySQL service in CI is not local Docker usage). | Accepted | User decision. |
 | D-25 | Configuration properties: immutable `@ConfigurationProperties` records. `shared.config.TixrushProperties` (prefix `tixrush`) holds only cross-cutting settings; each module binds its own record from `tixrush.<module>.*` (e.g. `tixrush.reservation.hold-duration`) and registers it in its own configuration. Defaults live in the record; invalid values fail startup. Secrets never go in these records. | Accepted (T008) | Keeps module settings with their owner, so `shared` never depends on a business module (D-03). |
+| D-26 | Catalogue **read models** may read another module's tables with read-only SQL when a filter or sort must run in the database (T029: the public event list filters and paginates by derived sale status, which needs an `EXISTS` over `inventory_pools`). Such a query lives in the reading module's `infrastructure`, never writes, never uses the other module's entities or repositories, and must agree with the owning module's rules (tested). Everything else still goes through the owning module's application service (D-03), e.g. availability values via `InventoryService.findPools`. | Accepted (T029; applied unchanged to the flash-sale list in T030) | Filtering by stock in memory would load an unbounded catalogue or break database pagination; a denormalised flag would need a migration and write-time coupling. |
 
 ---
 
@@ -125,11 +126,11 @@ Status: **Accepted** (in force), **Proposed** (to confirm in the named task), **
 | Module | Table | Key columns / constraints | Task |
 |---|---|---|---|
 | identity | `users` | `email` VARCHAR(254) `utf8mb4_0900_as_ci` UNIQUE (`uk_users_email`, case-insensitive in MySQL) + CHECK stored lower-case/trimmed, `password_hash` VARCHAR(255), `display_name` VARCHAR(100), `role` (CUSTOMER/ORGANISER/ADMIN) and `status` (ACTIVE/SUSPENDED) `ascii_bin` with CHECKs, `created_at`/`updated_at` DATETIME(6) UTC (implemented, V2) | T013 |
-| catalog | `events` | `organiser_id` FK users, `title`, `description`, `venue`, `event_starts_at`, `sale_starts_at`, `sale_ends_at`, `status` (DRAFT/PUBLISHED/CANCELLED), CHECK `sale_ends_at > sale_starts_at` | T021 |
-| catalog | `ticket_categories` | `event_id` FK, `name`, `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` > 0, `per_user_limit` > 0, UNIQUE(event_id, name) | T021 |
-| catalog | `flash_sales` | `organiser_id` FK, `title`, `description`, `sale_starts_at`, `sale_ends_at`, `status` | T024 |
-| catalog | `sale_products` | `flash_sale_id` FK, `name`, `description`, `price`, `sellable_quantity`, `per_user_limit` | T024 |
-| inventory | `inventory_pools` | `source_type` (TICKET_CATEGORY/SALE_PRODUCT), `source_id`, UNIQUE(source_type, source_id), `total/available/held/sold_quantity`, `status` (ACTIVE/CLOSED), CHECKs per D-12 | T026 |
+| catalog | `events` | `organiser_id` BIGINT FK users (`fk_events_organiser`, no cascade; INDEX `idx_events_organiser_id`; entity maps only the id, D-03), `title` VARCHAR(200) and `venue` VARCHAR(200) non-blank, `description` TEXT NULL (non-blank, ≤ 5000 chars when present), `event_starts_at`/`sale_starts_at`/`sale_ends_at`/`created_at`/`updated_at` DATETIME(6) UTC, `status` (DRAFT/PUBLISHED/CANCELLED) `ascii_bin` + CHECK, CHECK `sale_ends_at > sale_starts_at` (`ck_events_sale_window`), CHECK `updated_at >= created_at` (implemented, V3) | T021 |
+| catalog | `ticket_categories` | `event_id` FK events (`fk_ticket_categories_event`, no cascade), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, UNIQUE(event_id, name) (`uk_ticket_categories_event_name`: case-insensitive, accent-sensitive; also the event lookup/FK index), `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V3) | T021 |
+| catalog | `flash_sales` | `organiser_id` BIGINT FK users (`fk_flash_sales_organiser`, no cascade; INDEX `idx_flash_sales_organiser_id`; entity maps only the id, D-03, Q-05), `title` VARCHAR(200) non-blank, `description` TEXT NULL (non-blank, ≤ 5000 chars when present), `sale_starts_at`/`sale_ends_at`/`created_at`/`updated_at` DATETIME(6) UTC, `status` (DRAFT/PUBLISHED/CANCELLED) `ascii_bin` + binary-exact CHECK, CHECK `sale_ends_at > sale_starts_at` (`ck_flash_sales_sale_window`), CHECK `updated_at >= created_at` (implemented, V4) | T024 |
+| catalog | `sale_products` | `flash_sale_id` FK flash_sales (`fk_sale_products_flash_sale`, no cascade; INDEX `idx_sale_products_flash_sale_id`), `name` VARCHAR(100) `utf8mb4_0900_as_ci` non-blank and trimmed (CHECKs; **not unique** per flash sale, T024 decision), `description` TEXT NULL (non-blank, ≤ 5000 when present), `price` DECIMAL(12,2) ≥ 0, `sellable_quantity` INT > 0, `per_user_limit` INT > 0, `created_at`/`updated_at` DATETIME(6) UTC + CHECK (implemented, V4) | T024 |
+| inventory | `inventory_pools` | `source_type` VARCHAR(20) `ascii_bin` (TICKET_CATEGORY/SALE_PRODUCT) + `source_id` BIGINT > 0 = polymorphic source (`ticket_categories.id` or `sale_products.id`; **no FK**, one FK cannot reference two tables), UNIQUE(source_type, source_id) (`uk_inventory_pools_source`; `source_id` alone not unique), `total/available/held/sold_quantity` INT with CHECKs `>= 0` and `available + held + sold = total` (`ck_inventory_pools_quantities_balance`), `status` (ACTIVE/CLOSED) `ascii_bin` + binary-exact CHECK, `created_at`/`updated_at` DATETIME(6) UTC + CHECK; no other index (implemented, V5) | T026 |
 | reservation | `reservations` | `user_id`, `inventory_pool_id`, `quantity`, `unit_price`, `total_amount`, `status`, `expires_at`, `payment_deadline`, `idempotency_key`, `request_fingerprint`, `payment_attempts`, `version`, UNIQUE(user_id, idempotency_key), INDEX(status, expires_at) | T034 |
 | reservation | `customer_pool_usage` | PK(user_id, inventory_pool_id), `active_quantity` ≥ 0 | T036 |
 | shared/outbox | `outbox_events` | `aggregate_type`, `aggregate_id`, `event_type`, `payload` JSON, `created_at`, `published_at`, `attempts`, `next_attempt_at`, INDEX(published_at, next_attempt_at) | T043 |
@@ -175,9 +176,12 @@ callback → `SUCCEEDED_AFTER_RELEASE` (no order; needs manual refund — out of
 
 ### 4.4 Catalogue lifecycle
 
-`DRAFT` (editable; categories/products and quantities editable) → `PUBLISHED` (inventory pools created; only
-non-inventory fields editable) → `CANCELLED` (pools CLOSED; no new holds; existing holds left to expire/cancel —
-handling of confirmed orders on cancellation is out of scope: refunds). Derived customer-facing sale status:
+`DRAFT` (editable; categories/products and quantities editable) → `PUBLISHED` (inventory pools created in the
+same transaction, one per category/product; the sale and its categories/products are no longer editable in v1) →
+`CANCELLED` (pools CLOSED in the same transaction, counters unchanged; no new holds; existing holds left to
+expire/cancel; confirmed orders are kept and not refunded — Q-07, refunds out of scope). `DRAFT` → `CANCELLED` is also
+allowed (no pools exist); `CANCELLED` is final. Publishing requires ≥ 1 category/product and a sale end in the future
+(the sale may already have started). Implemented for events in T027 and flash sales in T028. Derived customer-facing sale status:
 `UPCOMING`, `ON_SALE`, `SOLD_OUT`, `ENDED`, `CANCELLED`.
 
 ---
@@ -212,8 +216,9 @@ handling of confirmed orders on cancellation is out of scope: refunds). Derived 
   | `EMAIL_ALREADY_REGISTERED` | 409 | Registration (T015) |
   | `INVALID_CREDENTIALS` | 401 | Login (T016) |
   | `ACCOUNT_SUSPENDED` | 403 | Login / authenticated calls by a suspended user |
-  | `INVALID_SALE_CONFIGURATION` | 422 | Well-formed but inconsistent sale data (e.g. end before start) |
+  | `INVALID_SALE_CONFIGURATION` | 400 | Well-formed but inconsistent sale data (e.g. end before start); refined from 422 to 400 in T022 (acceptance criterion) |
   | `INVALID_STATE_TRANSITION` | 409 | Lifecycle change not allowed from the current state |
+  | `DUPLICATE_TICKET_CATEGORY_NAME` | 409 | Another ticket category of the same event has this name, ignoring case (added T023) |
   | `SALE_NOT_OPEN`, `SALE_ENDED`, `SALE_UNAVAILABLE` | 409 | Reservation outside the sale window / on a cancelled or closed sale |
   | `SOLD_OUT` | 409 | Not enough available inventory |
   | `QUANTITY_LIMIT_EXCEEDED` | 422 | Per-request or per-customer limit |
@@ -270,12 +275,12 @@ Non-secret tuning lives in `application.properties` under the `tixrush.*` prefix
 | ID | Question | Recommendation | Resolve by |
 |---|---|---|---|
 | Q-01 | Confirm the BFF cookie session (D-07) vs token-in-memory with CORS. | BFF cookie. | T064 |
-| Q-02 | Platform currency (single currency). | `LKR` unless you prefer `USD`; stored as config, displayed with `Intl.NumberFormat`. | T021 |
+| Q-02 | Platform currency (single currency). | **Resolved (T021):** `LKR`, configured as `tixrush.currency` (default `LKR`, D-10); displayed with `Intl.NumberFormat` (frontend tasks). | T021 |
 | Q-03 | Default hold duration, payment timeout, max payment attempts, max quantity per request. | 10 min, 2 min, 3, 10. | T035 / T046 |
 | Q-04 | Can organisers self-register, or are they created/promoted by an admin? | **Resolved (T018):** an admin promotes an existing customer account (`PATCH /api/v1/admin/users/{id}/role`); no organiser self-registration. | T018 |
-| Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | Yes — organisers own both events and flash sales. | T024 |
+| Q-05 | Are flash sales owned by organisers (SRS says `seller_id`)? | **Resolved (T024):** yes — organisers own both events and flash sales (`flash_sales.organiser_id` → `users.id`, stored as an id like `events.organiser_id`). | T024 |
 | Q-06 | One ticket per unit or one ticket per order? (FR-29 allows either.) | One ticket per unit. | T050 |
-| Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | Allow cancellation; mark sale CANCELLED; refunds out of scope; show orders as "event cancelled". | T027 |
+| Q-07 | Should cancelling a published event with CONFIRMED orders be allowed? | **Resolved (T027):** yes. The event becomes `CANCELLED` and its inventory pools `CLOSED` (no new holds); existing reservations and confirmed orders are not cancelled, modified or refunded (refunds are out of scope); customer-facing order/event views can show the event as cancelled in later tasks. Same rule for flash sales (T028). | T027 |
 | Q-08 | Hosting target (P12). | Decide in T099 after core is stable. | T099 |
 
 ---
@@ -333,16 +338,16 @@ A task is COMPLETED only when **all** of the following hold:
 | T018 | Admin bootstrap and organiser provisioning | Must | COMPLETED |
 | T019 | Admin user management API | Must | COMPLETED |
 | T020 | OpenAPI / Swagger UI | Should | COMPLETED |
-| T021 | Events and ticket categories schema | Must | NOT STARTED |
-| T022 | Organiser event draft API | Must | NOT STARTED |
-| T023 | Ticket category management API | Must | NOT STARTED |
-| T024 | Flash sales and sale products schema | Must | NOT STARTED |
-| T025 | Organiser flash-sale draft API | Must | NOT STARTED |
-| T026 | Inventory pool schema with invariant constraints | Must | NOT STARTED |
-| T027 | Publish and cancel events | Must | NOT STARTED |
-| T028 | Publish and cancel flash sales | Must | NOT STARTED |
-| T029 | Public event catalogue API | Must | NOT STARTED |
-| T030 | Public flash-sale catalogue API | Must | NOT STARTED |
+| T021 | Events and ticket categories schema | Must | COMPLETED |
+| T022 | Organiser event draft API | Must | COMPLETED |
+| T023 | Ticket category management API | Must | COMPLETED |
+| T024 | Flash sales and sale products schema | Must | COMPLETED |
+| T025 | Organiser flash-sale draft API | Must | COMPLETED |
+| T026 | Inventory pool schema with invariant constraints | Must | COMPLETED |
+| T027 | Publish and cancel events | Must | COMPLETED |
+| T028 | Publish and cancel flash sales | Must | COMPLETED |
+| T029 | Public event catalogue API | Must | COMPLETED |
+| T030 | Public flash-sale catalogue API | Must | COMPLETED |
 | T031 | Atomic inventory allocation operations | Must | NOT STARTED |
 | T032 | Inventory concurrency integration test | Must | NOT STARTED |
 | T033 | Reservation state machine | Must | NOT STARTED |
@@ -1338,7 +1343,7 @@ exist at the time). The global definition of done (§7) applies to every task in
 ### P3 — Events, ticket categories and flash-sale catalogue
 
 #### T021 — Events and ticket categories schema
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T013
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T013
 - **Objective:** Persist events and categories (FR-05/06/07).
 - **Scope:** `V3__create_events_and_ticket_categories.sql` (§4.1 with CHECK constraints for non-negative price,
   positive quantity/limit, sale end > start); entities/repositories in `catalog`; resolve Q-02 (currency).
@@ -1347,9 +1352,51 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Automated verification:** Repository ITs for each constraint.
 - **Manual verification:** Not applicable — verified through MySQL integration tests.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Migration** `V3__create_events_and_ticket_categories.sql` (creates only the two tables; columns in the §4.1
+    rows). Constraints: `fk_events_organiser` → `users(id)`, `fk_ticket_categories_event` → `events(id)` (no cascades:
+    deleting a user with events or an event with categories is rejected, MySQL 1451);
+    `uk_ticket_categories_event_name` (event_id, name); CHECKs `ck_events_title_not_blank`,
+    `ck_events_description_valid`, `ck_events_venue_not_blank`, `ck_events_sale_window`, `ck_events_status`,
+    `ck_events_updated_not_before_created`, `ck_ticket_categories_name_not_blank`, `ck_ticket_categories_name_trimmed`,
+    `ck_ticket_categories_price_non_negative`, `ck_ticket_categories_quantity_positive`,
+    `ck_ticket_categories_limit_positive`, `ck_ticket_categories_updated_not_before_created`. Index
+    `idx_events_organiser_id`; the unique key's leftmost column serves "categories of an event". No inventory pools
+    (T026).
+  - **Organiser reference (decided with the user; D-03 kept):** `Event` stores `Long organiserId`, not a JPA
+    association to identity's `User` entity; the database FK guarantees the user exists. `docs/architecture.md` §4 now
+    states that a database foreign key to another module's table is allowed for referential integrity, while code never
+    maps, queries or joins that table. The ORGANISER-role and ownership checks belong to T022.
+  - **Domain** (`catalog.domain`): `EventStatus` (DRAFT/PUBLISHED/CANCELLED); `Event` (constructor creates DRAFT;
+    validates organiser id > 0, non-blank title/venue within column lengths, optional non-blank description ≤ 5000,
+    sale end strictly after start at microsecond precision; times truncated to micros; no setters or mutators yet);
+    `TicketCategory` (`@ManyToOne(LAZY)` to `Event`; name stripped, non-blank, ≤ 100; price non-negative, ≤ 2 decimal
+    places (**rejected, not rounded**: MySQL silently rounds extra decimals), ≤ 9999999999.99, kept at scale 2;
+    quantity and limit > 0); package-private `CatalogRules` helpers. Edit/publish/cancel operations are left to
+    T022/T023/T027. Schedule rules beyond the sale window (event start vs sale start, window in the future) are T022/T027
+    application checks.
+  - **Repositories** (`catalog.infrastructure`): `EventRepository.findByIdAndOrganiserId` (ownership in the query, for
+    T022's 404) and `findByOrganiserIdOrderByIdAsc(Pageable)`; `TicketCategoryRepository.findByEventIdOrderByIdAsc`.
+  - **Q-02 / currency:** `shared.config.TixrushProperties(Currency currency)` bound from `tixrush.currency`
+    (`application.properties` sets `LKR`; the record also defaults to `LKR`); unknown codes and currencies with more
+    than 2 (or undefined) decimal places fail startup. No environment variable added.
+  - **Exception translation observed:** duplicate name → `DataIntegrityViolationException` (1062); FK failures →
+    `DataIntegrityViolationException` (1452/1451); price overflow → `DataIntegrityViolationException` (1264); CHECK
+    violations through `JdbcTemplate` → not a `DataIntegrityViolationException` (as recorded in T013), so tests assert
+    the MySQL error code and constraint name. No exception handling was added to production code (T022/T023 decide
+    how to map a duplicate name to 409, matching the constraint name).
+  - **Tests:** unit `EventTest` (6), `TicketCategoryTest` (8), `TixrushPropertiesTest` (6), `CatalogMigrationScriptTest`
+    (1: V3 holds only the two `CREATE TABLE` statements, no ALTER/DROP/DELETE/UPDATE/INSERT/cascade); MySQL ITs
+    `EventRepositoryIT` (11), `TicketCategoryRepositoryIT` (16, incl. 8 concurrent inserts of the same name → exactly
+    one row), `CatalogSchemaIT` (6: Flyway history V1–V3, `ddl-auto=validate` with both entities in the metamodel,
+    keys/indexes/FKs, all 12 CHECKs enforced, column types/collations, currency LKR). New test helper
+    `testsupport.MySqlErrors`.
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 459 tests, Failsafe 129 tests, 0 failures, errors
+    or skipped; Flyway migrated `tixrush_test_db` from version 2 to 3. The developer database `tixrush_db` was not
+    used; it is migrated to V3 (two new empty tables, users untouched) the next time the user starts the backend.
 
 #### T022 — Organiser event draft API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T017, T021
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T017, T021
 - **Objective:** Organisers create and edit draft events (FR-05/06/09).
 - **Scope:** `POST/GET /api/v1/organiser/events`, `GET/PUT /organiser/events/{id}`; DTO validation + domain checks
   (sale window, event start after sale start, title lengths); ownership: organisers see/edit only their own events;
@@ -1360,9 +1407,65 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** As organiser (token from T018), POST an event with `saleStartsAt`/`saleEndsAt` in ISO-8601 UTC
   (e.g. `2027-01-10T10:00:00Z`) → 201 `status: DRAFT`. POST with end before start → 400.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserEventController`, `ROLE_ORGANISER` only via the existing
+    `/api/v1/organiser/**` rule): `POST /api/v1/organiser/events` → `201` + `Location: /api/v1/organiser/events/{id}`,
+    `status: DRAFT`; `GET /api/v1/organiser/events?page&size` → `PageResponse` (D-04 convention: page ≥ 0 default 0,
+    size 1–100 default 20, database pagination via `findByOrganiserIdOrderByIdAsc`, oldest first);
+    `GET /api/v1/organiser/events/{id}` → `200`; `PUT /api/v1/organiser/events/{id}` → `200` (full replacement of
+    title, description, venue and the three times; an omitted description is removed). Response
+    `OrganiserEventResponse {id, title, description, venue, eventStartsAt, saleStartsAt, saleEndsAt, status, createdAt,
+    updatedAt}` (no organiser field; categories join in T023).
+  - **Ownership:** the organiser id is always `CurrentUser.id()`; `organiserId`/`status`/`id` in a body are not bound.
+    Reads use `findByIdAndOrganiserId`; edits use the new `EventRepository.findByIdAndOrganiserIdForUpdate`
+    (owner-scoped `SELECT ... FOR UPDATE`). Another organiser's event and a missing event give byte-identical
+    `404 NOT_FOUND` ("Event not found."), also on PUT and whatever the foreign event's status (ownership is checked
+    before the status). Customers/admins → `403 ACCESS_DENIED`; missing/invalid token → `401 UNAUTHENTICATED`.
+  - **Row lock on edit:** Hibernate writes every column, so without a lock an edit that read DRAFT could write
+    `status = 'DRAFT'` back over a concurrent publish/cancel (T027). `EventRepositoryIT` proves a concurrent
+    conditional `UPDATE ... SET status='PUBLISHED' WHERE status='DRAFT'` waits for the edit and wins (final status
+    PUBLISHED, title edited). T027 must keep using conditional updates or the same lock.
+  - **Validation:** request DTO `EventRequest` (title/venue trimmed, `@NotBlank`, ≤ 200; description optional, blank →
+    none, ≤ 5000; same limits as the entity) → `400 VALIDATION_FAILED` with `errors[]`. Times are strings checked by
+    the new constraint `catalog.api.ApiTimestamp`: ISO-8601 **with** an offset (`Z` or `±hh:mm`), converted to UTC,
+    within 1970-01-01T00:00:00Z–9999-12-31T23:59:59.999999Z; anything else (no offset, epoch numbers, invalid dates,
+    years MySQL `DATETIME` cannot store) → `400 VALIDATION_FAILED` naming the field. (Binding `Instant` directly was
+    rejected: Jackson silently accepts epoch numbers and reports malformed times without the field name.) Malformed
+    JSON → `400 INVALID_REQUEST`.
+  - **Schedule rules in the domain** (`Event`, shared by constructor and the new `updateDraft`): sale end strictly
+    after sale start, and **event start strictly after sale start** (new; application rule, no CHECK constraint),
+    compared at microsecond precision → `BusinessException(INVALID_SALE_CONFIGURATION)` = `400`. Missing values or
+    bad lengths stay `IllegalArgumentException` (unreachable through the API). `updateDraft` on a non-DRAFT event →
+    `409 INVALID_STATE_TRANSITION` ("Only draft events can be edited."); a rejected edit changes nothing. The sale
+    window is **not** required to be in the future in a draft (that is a publish rule, T027).
+  - **Contract refinement:** `ErrorCode.INVALID_SALE_CONFIGURATION` 422 → **400** (§5.1; the code was unused before,
+    and T022's acceptance criterion requires 400). T021's `EventTest` sale-window assertions now expect that business
+    exception instead of `IllegalArgumentException`.
+  - **Components:** `catalog.application.OrganiserEventService` (create/list/get/update, one short transaction each,
+    injected `Clock`), `EventDraft` (command, no organiser/status), `EventDetails` (result); `catalog.api`
+    `OrganiserEventController`, `EventRequest`, `OrganiserEventResponse`, `ApiTimestamp`. No migration, dependency,
+    env var or security-rule change.
+  - **Existing tests adjusted (not weakened):** `CurrentUserApiIT` and `AdminUserRoleApiIT` used
+    `/api/v1/organiser/events` as an endpoint-less probe expecting 404. Following T019's precedent for admin paths,
+    `CurrentUserApiIT` now probes `/api/v1/organiser/no-endpoint-here`, and `AdminUserRoleApiIT` expects the real
+    endpoint's `200` (stronger).
+  - **Tests:** unit `OrganiserEventServiceTest` (7), `OrganiserEventControllerTest` (31: MVC slice behind the real
+    security chain with signed tokens), `EventTest` (6 → 11); MySQL ITs `OrganiserEventApiIT` (19, real
+    register/login/tokens), `EventRepositoryIT` (+2: owner-scoped lock, lock prevents lost status update).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 502 tests, Failsafe 150 tests, 0 failures,
+    errors or skipped; Flyway stayed at V3 on `tixrush_test_db`.
+  - **Claude-performed manual verification (OPTIONAL):** the packaged jar started on port 18080 against
+    `tixrush_test_db` (test tables truncated before and after; bootstrap admin with a random password generated for
+    the run), driven over real HTTP: 3 registrations, admin promotion of 2 users through
+    `PATCH /api/v1/admin/users/{id}/role`, logins, then create (201, Location, DB row owned by the caller, body
+    `organiserId`/`status` ignored), get, paginated list, size=101 → 400, end-before-start and event-start = sale-start
+    → 400 `INVALID_SALE_CONFIGURATION`, zone-less time → 400 field error, nothing stored by rejected requests, other
+    organiser GET/PUT → 404 identical to a missing id, other organiser's list empty, customer/admin → 403, no token →
+    401, PUT own draft → 200 and DB updated, PUT after setting PUBLISHED in SQL → 409 and row unchanged: 30/30 checks
+    passed. The application log contained no token, password or secret. `tixrush_db` was not used.
 
 #### T023 — Ticket category management API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T022
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T022
 - **Objective:** Multiple categories per event with own price/inventory/limit (FR-07).
 - **Scope:** `POST/PUT/DELETE /api/v1/organiser/events/{eventId}/ticket-categories[/{id}]` while event is DRAFT;
   event detail DTO includes categories.
@@ -1372,28 +1475,184 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Add "General" (price 2500.00, quantity 100, limit 4) and "VIP" to your draft event; GET the
   event → both categories listed with exact decimal prices.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserTicketCategoryController`, `ROLE_ORGANISER` via the existing URL rule):
+    `POST /api/v1/organiser/events/{eventId}/ticket-categories` → `201` `TicketCategoryResponse {id, name, price,
+    sellableQuantity, perUserLimit}` (no `Location`: categories have no GET of their own; they are read through the
+    event detail); `PUT .../ticket-categories/{categoryId}` → `200` (full replacement); `DELETE ...` → `204`.
+    `GET /api/v1/organiser/events/{id}` now returns `OrganiserEventDetailResponse` = the T022 fields +
+    `ticketCategories` (ascending id; `[]` when none; two queries, no N+1). List/create/update event responses are
+    unchanged (the paginated list never loads categories).
+  - **Validation** (`TicketCategoryRequest`, same limits as `TicketCategory` and the columns): name trimmed, required,
+    ≤ 100; price `BigDecimal` (exact), ≥ 0, `@Digits(10, 2)` — more decimals rejected, never rounded (`10.500` is
+    normalised exactly to `10.50`, `10.505` → 400); quantity and limit `Long` 1–2147483647 (so overflow is a field
+    error) → `400 VALIDATION_FAILED`. New global setting `spring.jackson.deserialization.accept-float-as-int=false`:
+    Jackson's default silently truncated `"sellableQuantity": 1.5` to 1; now `400 INVALID_REQUEST` (no existing
+    request body had integer fields, so no existing contract changed).
+  - **Duplicate names:** the unique key `uk_ticket_categories_event_name` stays the only authority (no pre-check);
+    the flush inside the service maps exactly that key's violation to the new code
+    **`409 DUPLICATE_TICKET_CATEGORY_NAME`** (§5.1); other integrity errors are rethrown (→ 500). Detection is the
+    new `shared.persistence.UniqueConstraintViolations.isViolationOf(ex, constraint)` (same approach as identity's
+    `UserConstraintViolations`, which was left unchanged). Case-insensitive/accent-sensitive per T021.
+  - **Ownership / 404s:** organiser from `CurrentUser.id()` only. POST on a missing or foreign event → `404` "Event not
+    found." (as T022). PUT/DELETE → one identical `404` "Ticket category not found." for a missing/foreign event, a
+    missing category or a category of another event (`TicketCategoryRepository.findByIdAndEventId`; the category is
+    looked up only after the owned event was found). Existence before state, so `409` only concerns own resources.
+  - **Draft-only + locking:** new `Event.requireDraft()` (also used by `updateDraft`); `TicketCategory`'s constructor
+    and new `update(...)` call it, and the service calls it before delete → `409 INVALID_STATE_TRANSITION`. Every
+    category mutation first locks the owned parent event with T022's `findByIdAndOrganiserIdForUpdate` and keeps the
+    lock until commit, so a publish/cancel (T027) and a category mutation on the same event are serialised: whichever
+    locks second sees the other's committed result. Category mutations of one event are serialised too.
+  - **Tests:** unit `OrganiserTicketCategoryControllerTest` (28), `OrganiserTicketCategoryServiceTest` (11),
+    `UniqueConstraintViolationsTest` (2), `TicketCategoryTest` (8 → 12), `OrganiserEventServiceTest` (7 → 8),
+    `OrganiserEventControllerTest` (detail with categories, exact decimals); MySQL ITs `OrganiserTicketCategoryApiIT`
+    (26, the 24 listed scenarios) and `TicketCategoryConcurrencyIT` (3: create/update/delete blocked behind a
+    "publish" that holds the event lock are rejected with 409 and change nothing — no fixed sleeps, the test waits
+    until MySQL's processlist shows the mutation's `SELECT ... FOR UPDATE` blocked; 8 concurrent same-name creates →
+    one row, seven 409s).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 548 tests, Failsafe 179 tests, 0 failures, errors
+    or skipped. No migration (V3 already had everything), no env var, no dependency change.
+  - **Claude-performed manual verification (OPTIONAL):** packaged jar on port 18080 against `tixrush_test_db` (tables
+    truncated before/after, random bootstrap-admin password), real HTTP: the plan's manual step (General 2500.00/100/4
+    and VIP → detail lists both with `"price":2500.00` / `"price":7500.50`, DB rows match), field validation incl.
+    10.005 and fractional quantity, case-insensitive duplicate on create and rename → 409, update → 200 and DB updated,
+    delete → 204 and gone from the detail, other organiser's create/update/delete and wrong-event URL → identical 404s,
+    customer/admin → 403, no token → 401, create/update/delete after setting PUBLISHED in SQL → 409 with nothing
+    changed: 39/39 checks passed; no token, password or secret in the application log.
 
 #### T024 — Flash sales and sale products schema
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T021
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T021
 - **Objective:** Persist flash sales and products (Q-05: organiser-owned).
 - **Scope:** `V4__create_flash_sales_and_sale_products.sql`; entities/repositories; constraints as T021.
 - **Acceptance criteria / verification:** As T021 (repository ITs for constraints).
 - **Manual verification:** Not applicable — verified through MySQL integration tests.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Migration** `V4__create_flash_sales_and_sale_products.sql` (creates only the two tables; columns in the §4.1
+    rows; same charset/collation/timestamp/status conventions as V3). Constraints: `fk_flash_sales_organiser` →
+    `users(id)`, `fk_sale_products_flash_sale` → `flash_sales(id)` (no cascades: deleting a user with flash sales or a
+    flash sale with products is rejected, MySQL 1451); indexes `idx_flash_sales_organiser_id`,
+    `idx_sale_products_flash_sale_id`; CHECKs `ck_flash_sales_title_not_blank`, `ck_flash_sales_description_valid`,
+    `ck_flash_sales_sale_window`, `ck_flash_sales_status`, `ck_flash_sales_updated_not_before_created`,
+    `ck_sale_products_name_not_blank`, `ck_sale_products_name_trimmed`, `ck_sale_products_description_valid`,
+    `ck_sale_products_price_non_negative`, `ck_sale_products_quantity_positive`, `ck_sale_products_limit_positive`,
+    `ck_sale_products_updated_not_before_created`. No inventory pools (T026).
+  - **Q-05 resolved:** flash sales are owned by organisers (`organiser_id`, the SRS's `seller_id`), mapped as a plain
+    `Long` exactly like `Event` (D-03). A flash sale has no venue and no event start: its sale window is its schedule.
+  - **Decision — product names are not unique within a flash sale.** The SRS (§7) lists only "product details" for
+    SaleProduct and asks for unique constraints "where appropriate" (idempotency keys, provider/order/ticket
+    references); nothing establishes unique product names, and products may legitimately share a name with a
+    different description (variants). So V4 has no unique key on `(flash_sale_id, name)` (unlike ticket categories,
+    T021). `name` still uses `utf8mb4_0900_as_ci` like `ticket_categories.name`, so a later unique key, if ever wanted
+    (T025 could propose one in a new migration), would behave the same way without changing the column.
+  - **Finding — padded status values.** `ascii_bin` is a PAD SPACE collation, so `status IN ('DRAFT', ...)` also
+    accepts `'DRAFT '` (found by the new status IT). V4's `ck_flash_sales_status` compares `CAST(status AS BINARY)` and
+    rejects it. V3's `ck_events_status` (and V2's role/status CHECKs) have the same gap; they are applied and were not
+    changed — a later migration could tighten them (not needed for correctness: only the application writes status).
+  - **Domain** (`catalog.domain`): `FlashSaleStatus` (DRAFT/PUBLISHED/CANCELLED); `FlashSale` (constructor creates
+    DRAFT; organiser id > 0, non-blank title ≤ 200, optional non-blank description ≤ 5000, sale end strictly after start
+    at microsecond precision → `400 INVALID_SALE_CONFIGURATION` with the same detail as events; `requireDraft()` →
+    `409 INVALID_STATE_TRANSITION`; no other mutators); `SaleProduct` (`@ManyToOne(LAZY)` to `FlashSale`; constructor
+    requires a DRAFT flash sale; name stripped, non-blank ≤ 100; optional non-blank description ≤ 5000; price
+    non-negative, ≤ 2 meaningful decimal places — **rejected, not rounded** — ≤ 9999999999.99, scale 2; quantity and
+    limit > 0; no mutators). **Shared rules:** the sale-window rule and the price rule moved into `CatalogRules`
+    (`requireSaleWindow`, `requirePrice`), used by `Event`/`FlashSale` and `TicketCategory`/`SaleProduct`, so both kinds
+    of sale validate identically (prepares T025's "no duplication" requirement; `Event`/`TicketCategory` behaviour and
+    messages unchanged).
+  - **Repositories** (`catalog.infrastructure`): `FlashSaleRepository.findByIdAndOrganiserId`,
+    `findByIdAndOrganiserIdForUpdate` (owner-scoped `SELECT ... FOR UPDATE` for T025 edits/product mutations and T028
+    publish/cancel, as `EventRepository`), `findByOrganiserIdOrderByIdAsc(Pageable)`;
+    `SaleProductRepository.findByFlashSaleIdOrderByIdAsc`, `findByIdAndFlashSaleId`.
+  - **Tests:** unit `FlashSaleTest` (13), `SaleProductTest` (12), `CatalogMigrationScriptTest` (1 → 2: V4 holds only
+    the two `CREATE TABLE` statements); MySQL ITs `FlashSaleRepositoryIT` (13: persistence with organiser id and
+    microsecond UTC times, owner-scoped find, paging, row lock held until commit (`FOR UPDATE NOWAIT` from a second
+    connection fails with 3572), FKs 1452/1451, every CHECK by plain SQL, coexistence with events/categories),
+    `SaleProductRepositoryIT` (15: persistence, exact decimals and largest values, ordered listing, scoped find, FK,
+    duplicate names allowed, every CHECK by plain SQL, 1264 overflow, MySQL's silent rounding), `CatalogSchemaIT`
+    (6 → 8: Flyway history V1–V4, all four entities in the Hibernate metamodel, V4 keys/indexes/FK rules, all 24 CHECKs
+    enforced, V4 column definitions identical to the matching `events`/`ticket_categories` columns).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 574 tests, Failsafe 209 tests, 0 failures, errors
+    or skipped. During development the first V4 draft was applied to `tixrush_test_db` only; after the status finding
+    its two (empty) tables and history row were removed there (guarded to `tixrush_test_db`) and the corrected V4 was
+    applied by the next run. `tixrush_db` was not used; it receives V4 (two new empty tables, existing data untouched)
+    the next time the user starts the backend. No env var, no dependency change.
 
 #### T025 — Organiser flash-sale draft API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T022, T024
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T022, T024
 - **Objective:** Organisers create/edit draft flash sales and their products.
 - **Scope:** `/api/v1/organiser/flash-sales` CRUD (DRAFT only) + nested `/products`; reuse validation from T022 (no
-  duplication — shared sale-window validator).
+  duplication — shared sale-window validator). (T024 already provides the shared domain rules
+  `CatalogRules.requireSaleWindow`/`requirePrice`, `FlashSale.requireDraft()`, the owner-scoped
+  `FlashSaleRepository.findByIdAndOrganiserIdForUpdate` and `SaleProductRepository.findByIdAndFlashSaleId`; product
+  names are not unique, see T024.)
 - **Acceptance criteria:** Same ownership/validation guarantees as T022/T023.
 - **Automated verification:** API ITs.
 - **Manual verification:** Create a flash sale with one product (price 999.99, quantity 50, limit 2) via
   `Invoke-RestMethod`; GET returns it with the product.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Flash-sale endpoints** (`catalog.api.OrganiserFlashSaleController`, `ROLE_ORGANISER` via the existing
+    `/api/v1/organiser/**` rule): `POST /api/v1/organiser/flash-sales` → `201` + `Location:
+    /api/v1/organiser/flash-sales/{id}`, `status: DRAFT`; `GET /api/v1/organiser/flash-sales?page&size` →
+    `PageResponse` (same D-04 convention and database pagination as T022, `findByOrganiserIdOrderByIdAsc`, oldest
+    first); `GET .../{id}` → `200` `OrganiserFlashSaleDetailResponse` (+ `products`, ascending id, `[]` when none; two
+    queries, no N+1); `PUT .../{id}` → `200` (full replacement of title, description and sale window; an omitted
+    description is removed); `DELETE .../{id}` → `204` (removes the draft and its products: products first with one
+    bulk `DELETE`, `SaleProductRepository.deleteByFlashSaleId`, because `fk_sale_products_flash_sale` has no cascade).
+    `OrganiserFlashSaleResponse {id, title, description, saleStartsAt, saleEndsAt, status, createdAt, updatedAt}` for
+    create/update/list (no organiser field, no products). No publish/cancel endpoint (T028).
+  - **Product endpoints** (`catalog.api.OrganiserSaleProductController`):
+    `POST /api/v1/organiser/flash-sales/{flashSaleId}/products` → `201` `SaleProductResponse {id, name, description,
+    price, sellableQuantity, perUserLimit}` (no `Location`, as T023: read through the flash-sale detail);
+    `PUT .../products/{productId}` → `200` (full replacement); `DELETE ...` → `204`.
+  - **Validation** (T022/T023 conventions): `FlashSaleRequest` — title trimmed, required, ≤ 200; description optional
+    (blank → none), ≤ 5000; `saleStartsAt`/`saleEndsAt` `ApiTimestamp` strings (offset required, converted to UTC) →
+    `400 VALIDATION_FAILED` per field; end strictly after start is the shared `CatalogRules.requireSaleWindow`
+    (through `FlashSale`) → `400 INVALID_SALE_CONFIGURATION` with the same detail as events. `SaleProductRequest` —
+    name trimmed, required, ≤ 100 (**not unique**, T024 decision: no duplicate check anywhere); description optional,
+    ≤ 5000; price exact `BigDecimal`, ≥ 0, `@Digits(10, 2)` (more decimals rejected, never rounded; trailing zeros
+    normalised, e.g. `10.500` → `10.50`); quantity and limit `Long` 1–2147483647; fractional integers → `400
+    INVALID_REQUEST` (T023's `accept-float-as-int=false`). The price normalisation moved from `TicketCategoryRequest`
+    into the shared package-private `catalog.api.PriceInput` (ticket-category behaviour unchanged).
+  - **Ownership / 404s** (as T022/T023): organiser from `CurrentUser.id()` only; body `organiserId`/`status`/`id` not
+    bound. Another organiser's flash sale and a missing one give the identical `404 NOT_FOUND` "Flash sale not
+    found." on GET/PUT/DELETE and on product create, whatever the foreign sale's status. Product PUT/DELETE → one
+    identical `404` "Sale product not found." for a missing/foreign flash sale, a missing product or a product of
+    another flash sale (`findByIdAndFlashSaleId`, after the owned flash sale was locked). Existence before state.
+  - **Draft-only + locking:** new `FlashSale.updateDraft` and `SaleProduct.update` (both call
+    `FlashSale.requireDraft()`); deletes check it in the service → `409 INVALID_STATE_TRANSITION` ("Only draft flash
+    sales can be edited."), nothing changed. Flash-sale PUT/DELETE and every product mutation first lock the owned
+    flash sale with T024's `findByIdAndOrganiserIdForUpdate` and hold the lock until commit, so they are serialised
+    with each other and with the future publish/cancel (T028), and an edit cannot write `DRAFT` back over a
+    concurrent status change.
+  - **Components:** `catalog.application` `OrganiserFlashSaleService`, `OrganiserSaleProductService`,
+    `FlashSaleDraft`, `FlashSaleDetails`, `FlashSaleWithProducts`, `SaleProductDraft`, `SaleProductDetails`;
+    `catalog.api` controllers, `FlashSaleRequest`, `SaleProductRequest`, `OrganiserFlashSaleResponse`,
+    `OrganiserFlashSaleDetailResponse`, `SaleProductResponse`, `PriceInput`. No migration (V4 already had everything),
+    no env var, dependency, error code or security-rule change.
+  - **Tests:** unit `OrganiserFlashSaleControllerTest` (23), `OrganiserSaleProductControllerTest` (27),
+    `OrganiserFlashSaleServiceTest` (11), `OrganiserSaleProductServiceTest` (8), `FlashSaleTest` (13 → 17),
+    `SaleProductTest` (12 → 16); MySQL ITs `OrganiserFlashSaleApiIT` (13), `OrganiserSaleProductApiIT` (21),
+    `FlashSaleConcurrencyIT` (4: product create/update/delete and flash-sale update/delete blocked behind a "publish"
+    holding the flash-sale lock are rejected with 409 and change nothing; a product create blocked behind a deletion
+    gets 404 and inserts nothing — no fixed sleeps, the test waits until MySQL's processlist shows the blocked
+    `SELECT ... FOR UPDATE`), `SaleProductRepositoryIT` (15 → 16: bulk delete by flash sale).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 651 tests, Failsafe 248 tests, 0 failures, errors
+    or skipped.
+  - **Claude-performed manual verification (OPTIONAL):** packaged jar on port 18080 against `tixrush_test_db` (started
+    from a scratch folder so `backend/.env` was not loaded; DB credentials from the `TEST_DB_*` values, random JWT key,
+    bootstrap admin with a random password), real HTTP: plan's manual step (flash sale + product 999.99/50/2 → GET
+    shows it with `"price":999.99`), Location, safe response, body organiser/status ignored, UTC conversion, invalid
+    window → 400 `INVALID_SALE_CONFIGURATION`, field errors, pagination, update, duplicate product names, 10.005 and
+    1.5 rejected, product update/delete, foreign/missing → identical 404s, wrong flash-sale URL → 404,
+    customer/admin → 403, no/malformed/tampered token → 401, non-DRAFT (set by SQL) → 409 on all five mutations with
+    nothing changed, delete of a draft with a product → 204 and both rows gone: 44/44 checks (two checker bugs in the
+    script's table parsing were re-checked with exact queries). No token, password or secret in the application log.
+    **First run under the CLAUDE.md data-retention rule:** the demo and verification records were left in
+    `tixrush_test_db` (see the task report); the next `.\mvnw.cmd verify` removes them (`DatabaseCleaner`).
 
 #### T026 — Inventory pool schema with invariant constraints
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T021, T024
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T021, T024
 - **Objective:** DB-enforced inventory invariant (D-12).
 - **Scope:** `V5__create_inventory_pools.sql` with CHECKs (`available >= 0`, `held >= 0`, `sold >= 0`,
   `available + held + sold = total`), UNIQUE(source_type, source_id); `InventoryPool` entity (read model) +
@@ -1402,12 +1661,54 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Automated verification:** ITs executing violating `UPDATE`s via `JdbcTemplate` and asserting failure.
 - **Manual verification:** Not applicable — verified through MySQL integration tests.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Migration** `V5__create_inventory_pools.sql` creates only `inventory_pools` (see §4.1 row): `id` BIGINT,
+    `source_type` + `source_id` (polymorphic source, no FK — documented in the migration and `docs/architecture.md`
+    §10), the four INT counters, `status`, `created_at`/`updated_at`. Constraints: `uk_inventory_pools_source`
+    UNIQUE(source_type, source_id); CHECKs `ck_inventory_pools_total_non_negative`, `..._available_non_negative`,
+    `..._held_non_negative`, `..._sold_non_negative`, `ck_inventory_pools_quantities_balance` (`available + held + sold
+    = total`), `ck_inventory_pools_status` and `ck_inventory_pools_source_type` (`CAST(... AS BINARY) IN (...)`, so
+    padded or lower-case values fail, as V4), `ck_inventory_pools_source_id_positive`,
+    `ck_inventory_pools_updated_not_before_created`. No index besides PK and the unique key (which serves the lookup by
+    source); pools are otherwise accessed by id. The schema allows `total_quantity = 0`; positive initial quantities
+    are the service's rule.
+  - **Domain** (`inventory.domain`): `InventorySourceType`, `InventoryPoolStatus`, `InventoryPool` (constructor
+    provisions `ACTIVE`, total = available = sellable quantity, held = sold = 0; source id and quantity positive →
+    `IllegalArgumentException` otherwise). No mutators and the counters are mapped `updatable = false`: counters change
+    only through T031's conditional `UPDATE`s (D-13). **Persistence:** `inventory.infrastructure.InventoryPoolRepository`
+    (`findById`, `findBySourceTypeAndSourceId`, `saveAndFlush`; `SOURCE_UNIQUE_CONSTRAINT`).
+  - **Service contract** (`inventory.application`): `InventoryService.createPool(NewInventoryPool(sourceType,
+    sourceId, sellableQuantity))` → `InventoryPoolDetails`; `@Transactional` (REQUIRED: joins T027/T028's publish
+    transaction, so a failure leaves no partial pools). No read-before-insert: the unique key decides, also under a
+    race; exactly a `uk_inventory_pools_source` violation → `InventoryPoolAlreadyExistsException` (subclass of
+    `ConflictException`, existing code `409 INVALID_STATE_TRANSITION`, detail "Inventory has already been provisioned
+    for this item."; no new error code), other integrity failures rethrown. `inventory` depends only on `shared`
+    (reuses `shared.persistence.UniqueConstraintViolations`); catalog will call the service with plain values (D-03).
+    T031 adds hold/release/confirm to the same `InventoryService`.
+  - **Tests:** unit `InventoryPoolTest` (19), `InventoryServiceTest` (4), `InventoryMigrationScriptTest` (3: V5 only
+    creates its table, no FK, CHECK values = enum names); MySQL `InventorySchemaIT` (6: Flyway V1–V5, Hibernate
+    validation, column types, exactly PK + unique key, no FK, all 9 CHECKs enforced), `InventoryPoolRepositoryIT` (51:
+    save/find, same id for both source types, duplicate source rejected by the repository, by SQL `INSERT` and by an
+    `UPDATE` of `source_type`; **24 direct `UPDATE`s via `JdbcTemplate`** each breaking one CHECK — negative available /
+    held / sold, unbalanced sums (oversell, lost unit, unit from nothing, total changed), negative total (necessarily
+    breaks two CHECKs; either is accepted), invalid/padded/lower-case status and source type, non-positive source id,
+    `updated_at < created_at` — each rejected with MySQL 3819 naming the constraint and the row unchanged; a multi-row
+    update rejected as a whole; legitimate hold/release/confirm/close moves accepted; violating `INSERT`s; NOT NULL),
+    `InventoryServiceIT` (7: stored values, both source types, duplicate → exception and first pool unchanged,
+    deterministic race — the second insert waits on the first's uncommitted unique key (processlist, no sleeps) and
+    fails after commit / succeeds after rollback, pools roll back with the caller's transaction, a duplicate inside a
+    caller's transaction makes it rollback-only).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 677 tests, Failsafe 312 tests, 0 failures,
+    errors or skipped. Manual verification NOT APPLICABLE (no endpoint); no demo records created. No env var,
+    dependency, error code or security change; V1–V4 unchanged.
 
 #### T027 — Publish and cancel events
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T023, T026
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T023, T026
 - **Objective:** Event lifecycle with inventory provisioning (§4.4, FR-05/09).
 - **Scope:** `POST /organiser/events/{id}/publish` (validates: ≥1 category, sale window valid and ending in the future;
-  conditional DRAFT→PUBLISHED; creates one pool per category in the same transaction);
+  conditional DRAFT→PUBLISHED; creates one pool per category in the same transaction — via T026's
+  `InventoryService.createPool(NewInventoryPool(TICKET_CATEGORY, categoryId, sellableQuantity))`, which joins the
+  transaction and throws `InventoryPoolAlreadyExistsException` (409) on a duplicate);
   `POST /organiser/events/{id}/cancel` (PUBLISHED/DRAFT→CANCELLED; pools CLOSED). Resolve Q-07.
 - **Acceptance criteria:** Double publish → 409; publishing creates pools with `available = total = sellable_quantity`;
   failure mid-way leaves no partial pools (transaction).
@@ -1415,16 +1716,103 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** Publish your event → `status: PUBLISHED`; in Workbench
   `SELECT * FROM inventory_pools;` → one row per category with available = total. Publish again → 409.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserEventLifecycleController`, existing `/api/v1/organiser/**` ORGANISER rule, no
+    body): `POST /api/v1/organiser/events/{id}/publish` and `.../cancel` → `200` `OrganiserEventResponse` (the T022
+    event shape) with `status` `PUBLISHED` / `CANCELLED`. Errors: `404 NOT_FOUND` "Event not found." for missing and
+    other organisers' events (identical); publish of a non-draft → `409 INVALID_STATE_TRANSITION` "Only draft events
+    can be published."; no category → `400 INVALID_SALE_CONFIGURATION` "Add at least one ticket category before
+    publishing the event."; sale end not after now (`Clock`) → `400 INVALID_SALE_CONFIGURATION` "The sale has already
+    ended (saleEndsAt must be in the future to publish)." (a sale that already started may be published); cancel of a
+    cancelled event → `409 INVALID_STATE_TRANSITION` "This event is already cancelled."; a data inconsistency while
+    closing pools → generic `500 INTERNAL_ERROR`. No new error code (existing codes fit). Order of checks: ownership →
+    status → categories → sale window → sale end.
+  - **Domain:** `Event.publish(ticketCategoryCount, now)` and `Event.cancel(now)` (returns the previous status); no
+    general status setter. **Q-07 resolved** (allowed; see §6).
+  - **Transactions / concurrency** (`catalog.application.EventLifecycleService`): one `@Transactional` method per
+    operation: lock the owned event (`EventRepository.findByIdAndOrganiserIdForUpdate`, held until commit) → read the
+    categories under the lock → domain transition → flush → inventory calls. The lock is the one T022 edits and every
+    T023 category mutation take first, so publish, cancel, edits and category changes of one event are serialised
+    (a category change waiting behind a publish gets 409; a publish waiting behind category changes provisions from the
+    committed categories). The status change is a managed-entity update under that row lock (equivalent to the planned
+    conditional `WHERE status = 'DRAFT'` update); T026's unique key is a second guard against duplicate pools.
+  - **Inventory:** publish calls `InventoryService.createPool(NewInventoryPool(TICKET_CATEGORY, categoryId,
+    sellableQuantity))` per category (ascending id); cancel of a PUBLISHED event calls the new
+    `InventoryService.closePools(TICKET_CATEGORY, categoryIds)` — one conditional `UPDATE inventory_pools SET status =
+    'CLOSED', updated_at = ? WHERE source_type = ? AND source_id IN (...) AND status = 'ACTIVE'`
+    (`InventoryPoolRepository.closeActivePools`, flushes first, does not clear the persistence context), counters never
+    touched, nothing deleted; if fewer rows than distinct ids changed (a pool missing or already CLOSED),
+    `IllegalStateException` (not concealed). Both inventory methods are `REQUIRED` and their exceptions are never caught
+    by catalog, so any failure rolls back the status change and every pool created/closed in that attempt. A DRAFT
+    cancel touches no pools. Catalog uses only inventory's public application contract and its value enum
+    `InventorySourceType` (D-03); reusable by T028 with `SALE_PRODUCT`.
+  - **Tests:** unit `EventLifecycleTest` (10), `EventLifecycleServiceTest` (9: lock → categories → transition → pools
+    ordering, no inventory calls on rejection, failures propagated), `OrganiserEventLifecycleControllerTest` (9 incl.
+    403 customer/admin, 401, 500 mapping), `InventoryServiceTest` (4 → 8: `closePools`); MySQL `EventLifecycleApiIT`
+    (14: one/several categories, other events untouched, no categories/ended sale → 400, running sale publishable,
+    re-publish of published/cancelled → 409, identical 404s, 401/403, **publish rollback** — a pre-existing conflicting
+    pool for the second category: 409, event DRAFT, the first category's pool gone, conflicting pool unchanged, and the
+    auto-increment gap proves both INSERTs ran — draft cancel without pools, published cancel with simulated holds/sales
+    (orders do not exist yet) → pools CLOSED with identical counters, other event untouched, re-cancel 409, **cancel
+    rollback** — one pool corrupted to CLOSED: 500, event still PUBLISHED, the other pool still ACTIVE although the
+    UPDATE had closed it — and foreign cancel 404), `EventLifecycleConcurrencyIT` (6, deterministic via processlist, no
+    sleeps: double publish → one 409 and one pool per category; cancel behind publish → CANCELLED with all pools
+    CLOSED; publish behind cancel → 409, no pools; category create/update behind publish → 409, pool matches the stored
+    quantity; publish behind category update/delete/create → pools from the committed categories), `InventoryServiceIT`
+    (7 → 9: `closePools` type-scoped with counters kept; a missing/closed pool rolls back the others).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 709 tests, Failsafe 334 tests, 0 failures,
+    errors or skipped. OPTIONAL real-HTTP verification on `tixrush_test_db` with retained demo data (see task report).
+    No migration (V1–V5 unchanged), env var, dependency, error code or security-rule change.
 
 #### T028 — Publish and cancel flash sales
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T025, T026, T027
+- **Status:** COMPLETED (2026-12-21) · **Priority:** Must · **Depends on:** T025, T026, T027
 - **Objective:** Same lifecycle for flash sales, reusing T027's mechanics.
-- **Scope / criteria / verification:** Mirror T027 for flash sales and products.
+- **Scope / criteria / verification:** Mirror T027 for flash sales and products. (T025 already provides
+  `FlashSaleRepository.findByIdAndOrganiserIdForUpdate` as the lock every flash-sale edit/delete and product mutation
+  takes — publish/cancel must take it too, or use a conditional status update — and `FlashSale.requireDraft()`.)
+  T027 provides the pattern to mirror: `EventLifecycleService` (lock → read products → domain transition → flush →
+  `InventoryService.createPool(SALE_PRODUCT, ...)` / `InventoryService.closePools(SALE_PRODUCT, productIds)`, never
+  catching their exceptions) and `EventLifecycleConcurrencyIT`; Q-07's answer applies to flash sales too.
 - **Manual verification:** Publish your flash sale; `inventory_pools` gains a `SALE_PRODUCT` row.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-21):**
+  - **Endpoints** (`catalog.api.OrganiserFlashSaleLifecycleController`, existing ORGANISER URL rule, no body):
+    `POST /api/v1/organiser/flash-sales/{id}/publish` and `.../cancel` → `200` `OrganiserFlashSaleResponse` (the
+    T025 shape, 8 fields) with `status` `PUBLISHED` / `CANCELLED`. Errors as T027: `404` "Flash sale not found."
+    (missing and foreign identical); publish of a non-draft → `409 INVALID_STATE_TRANSITION` "Only draft flash sales
+    can be published."; no product → `400 INVALID_SALE_CONFIGURATION` "Add at least one product before publishing the
+    flash sale."; sale end not after now → `400 INVALID_SALE_CONFIGURATION` with the same detail as events (a running
+    sale may be published); already cancelled → `409` "This flash sale is already cancelled."; an inconsistent pool on
+    cancel → generic `500`. No new error code.
+  - **Domain:** `FlashSale.publish(productCount, now)` / `FlashSale.cancel(now)` (returns the previous status). The
+    publish-time schedule rule moved to the shared `CatalogRules.requirePublishableSaleWindow` and is now used by
+    `Event.publish` too (identical message and behaviour; one rule for both kinds of sale).
+  - **Transactions / concurrency** (`catalog.application.FlashSaleLifecycleService`, a mirror of T027's
+    `EventLifecycleService`): one `@Transactional` method per operation: lock the owned flash sale
+    (`FlashSaleRepository.findByIdAndOrganiserIdForUpdate`, the lock every T025 flash-sale edit/delete and product
+    mutation takes first) → read products under the lock → domain transition → flush →
+    `InventoryService.createPool(SALE_PRODUCT, productId, sellableQuantity)` per product (ascending id) or, when a
+    PUBLISHED flash sale is cancelled, `InventoryService.closePools(SALE_PRODUCT, productIds)` (T027's conditional,
+    type-scoped UPDATE; counters untouched; inconsistency → exception). Inventory calls join the transaction
+    (`REQUIRED`) and are never caught. No inventory or event-lifecycle code changed; no migration (V1–V5 unchanged).
+  - **Tests:** unit `FlashSaleLifecycleTest` (10), `FlashSaleLifecycleServiceTest` (9),
+    `OrganiserFlashSaleLifecycleControllerTest` (9); MySQL `FlashSaleLifecycleApiIT` (15: one/several products, other
+    flash sales untouched, frozen after publish, no products / ended sale → 400, backwards window rejected at creation,
+    running sale publishable, re-publish of published/cancelled → 409, identical 404s, 401/403, **publish rollback**
+    with a conflicting pool for the second product — 409, DRAFT, first product's pool gone, auto-increment gap proves
+    both INSERTs ran — draft cancel without pools, published cancel with simulated holds/sales → own pools CLOSED with
+    identical counters while another flash sale's pool and a TICKET_CATEGORY pool with the same numeric source id stay
+    ACTIVE, re-cancel 409, **cancel rollback** — one pool corrupted to CLOSED: 500, flash sale still PUBLISHED, the
+    other pool still ACTIVE — foreign cancel 404), `FlashSaleLifecycleConcurrencyIT` (7, deterministic via
+    processlist, no sleeps: double publish → one 409, pools once; cancel behind publish → all CLOSED; publish behind
+    cancel → 409, no pools; product create / update / delete each behind publish → 409, products and pools unchanged;
+    publish behind product update+delete+create → pools from the committed products).
+  - **Verification:** `.\mvnw.cmd verify` → BUILD SUCCESS; Surefire 737 tests, Failsafe 356 tests, 0 failures,
+    errors or skipped. OPTIONAL real-HTTP verification on `tixrush_test_db` with retained demo data (task report).
+    CLAUDE.md gained the permanent "Migration safety" rule (user request after the T024 V4 checksum incident).
 
 #### T029 — Public event catalogue API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T027
+- **Status:** COMPLETED (2026-12-22) · **Priority:** Must · **Depends on:** T027
 - **Objective:** Customers browse published events with availability (FR-08).
 - **Scope:** `GET /api/v1/events?page&size&status` and `GET /api/v1/events/{id}` (public, no auth); only PUBLISHED (and
   CANCELLED shown as cancelled on detail); derived sale status (UPCOMING/ON_SALE/SOLD_OUT/ENDED) using `Clock`;
@@ -1435,13 +1823,92 @@ exist at the time). The global definition of done (§7) applies to every task in
 - **Manual verification:** `Invoke-RestMethod http://localhost:8080/api/v1/events` (no token) → your published event
   with categories and `available`; draft events absent.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-22):**
+  - **Endpoints** (`catalog.api.PublicEventController`, public via the existing `PUBLIC_CATALOGUE_GET_PATHS`; an
+    invalid token is still `401`, only `GET` is public): `GET /api/v1/events?page&size&status` →
+    `{content, page, size, totalElements, totalPages, serverTime}` (the D-04 envelope plus `serverTime`);
+    `GET /api/v1/events/{id}` → the event fields plus `serverTime`. Event fields: `id, title, description, venue,
+    eventStartsAt, saleStartsAt, saleEndsAt, status` (persisted: PUBLISHED/CANCELLED), `saleStatus` (derived),
+    `ticketCategories[{id, name, price, perUserLimit, availableQuantity}]` (oldest first). No organiser or
+    record-keeping fields. `serverTime` = the injected `Clock` (UTC, microseconds) at which every status was derived.
+  - **Visibility:** list = PUBLISHED only; detail = PUBLISHED or CANCELLED (`saleStatus: CANCELLED`, every
+    `availableQuantity` 0); DRAFT and missing → identical `404` "Event not found.".
+  - **Derived status** (`catalog.domain.SaleStatus.derive`, plan §4.4): CANCELLED if cancelled; `now < saleStartsAt`
+    → UPCOMING; `now >= saleEndsAt` → ENDED (also when sold out); within `[start, end)` SOLD_OUT if no category has
+    stock, else ON_SALE (one sold-out category does not make the event SOLD_OUT); `now` truncated to microseconds.
+  - **Availability:** `availableQuantity` = the `available_quantity` of the category's ACTIVE `TICKET_CATEGORY` pool,
+    read with the new read-only `InventoryService.findPools(sourceType, sourceIds)` (one query, type-scoped, so a
+    `SALE_PRODUCT` pool with the same numeric id never matches); a CLOSED pool counts as 0; a missing pool (an
+    inconsistency for a published event) is reported as 0 with a WARN log, never as the sellable quantity.
+  - **Filter / pagination:** `status` = derived `UPCOMING|ON_SALE|SOLD_OUT|ENDED` (exact upper case; anything else,
+    incl. `CANCELLED`, → `400 VALIDATION_FAILED` on field `status`); omitted → all published events. Filtering,
+    ordering (ascending id), paging and counting run in MySQL: `EventRepository.findPublicPage` is one native query
+    (+ count query) that applies the same rules in SQL, with a read-only `EXISTS` over `inventory_pools` for stock
+    (new decision **D-26**). The SQL and Java rules are checked against each other in `PublicEventCatalogueIT`.
+    page/size validation as D-04 (`page` ≥ 0, `size` 1–100).
+  - **Queries (no N+1):** list = page query + count query (skipped by Spring Data for a short first page) + one
+    query for all categories of the page (`TicketCategoryRepository.findByEventIdInOrderByEventIdAscIdAsc`) + one
+    for all their pools; detail = 3. Measured with Hibernate statistics (`getPrepareStatementCount`): page of 2
+    events → 3 statements, page of 10 of 20 events with 30 categories → 4 (filtered: 4), detail → 3.
+  - **Components:** `SaleStatus`; `PublicEventCatalogueService`, `PublicEventView`; `PublicEventController`,
+    `PublicEventResponse`; repository methods above; `InventoryService.findPools` +
+    `InventoryPoolRepository.findBySourceTypeAndSourceIdIn`. No migration, env var, dependency, error code or
+    security-rule change. No index added (see known limitation: `events.status`).
+  - **Tests:** unit `SaleStatusTest` (10: every boundary incl. microseconds), `PublicEventCatalogueServiceTest` (7),
+    `PublicEventControllerTest` (16: public, envelope, every filter, unsupported values, page/size, 404, 401 for a
+    malformed token, POST not public), `InventoryServiceTest` (8 → 10); MySQL `PublicEventCatalogueIT` (12, fixed
+    movable `Clock`, data through the real services; sold units set on pools with SQL in the test DB because holds
+    arrive in T031: visibility, identical 404s, availability from pools, cancelled detail, every filter with totals,
+    SQL = Java status for every event, half-open microsecond boundaries, unsupported status, SALE_PRODUCT pool with
+    the same id ignored, missing pool → 0, read-only, DB pagination/order/empty pages, statement counts),
+    `InventoryServiceIT` (9 → 10).
+  - **Verification:** `.\mvnw.cmd verify` (run from an isolated copy of `backend/` so the developer's running
+    devtools backend was not recompiled/restarted) → BUILD SUCCESS; Surefire 772 tests, Failsafe 369 tests, 0
+    failures, errors or skipped. OPTIONAL real-HTTP verification without tokens on `tixrush_test_db` with retained
+    demo data (task report).
 
 #### T030 — Public flash-sale catalogue API
-- **Status:** NOT STARTED · **Priority:** Must · **Depends on:** T028, T029
+- **Status:** COMPLETED (2026-12-22) · **Priority:** Must · **Depends on:** T028, T029
 - **Objective / scope:** Mirror T029 for `/api/v1/flash-sales`.
 - **Manual verification:** `Invoke-RestMethod http://localhost:8080/api/v1/flash-sales` → published flash sale with
   product availability.
 - **Done when:** Criteria met.
+- **Implementation notes (2026-12-22):**
+  - **Endpoints** (`catalog.api.PublicFlashSaleController`, public via the existing `PUBLIC_CATALOGUE_GET_PATHS`; an
+    invalid token is still `401`, only `GET` is public): `GET /api/v1/flash-sales?page&size&status` →
+    `{content, page, size, totalElements, totalPages, serverTime}`; `GET /api/v1/flash-sales/{id}` → the flash-sale
+    fields plus `serverTime`. Flash-sale fields: `id, title, description, saleStartsAt, saleEndsAt, status`
+    (persisted: PUBLISHED/CANCELLED), `saleStatus` (derived), `products[{id, name, description, price, perUserLimit,
+    availableQuantity}]` (oldest first). No organiser, sellable-quantity or record-keeping fields.
+  - **Same rules as T029, no second implementation:** visibility (list = PUBLISHED; detail = PUBLISHED or CANCELLED
+    with every `availableQuantity` 0; DRAFT and missing → identical `404` "Flash sale not found."); derived status via
+    the shared `SaleStatus.derive` (half-open `[start, end)`, microseconds; one sold-out product does not make the
+    flash sale SOLD_OUT); the same `status` filter values and validation (the controller reuses
+    `PublicEventController.STATUS_FILTER`); page/size as D-04.
+  - **Availability:** the product's ACTIVE `SALE_PRODUCT` pool via `InventoryService.findPools(SALE_PRODUCT, ids)`
+    (unchanged from T029; type-scoped, so a `TICKET_CATEGORY` pool with the same numeric id never matches); CLOSED →
+    0; missing → 0 with a WARN log, never the sellable quantity.
+  - **Filter / pagination / queries:** `FlashSaleRepository.findPublicPage` is the flash-sale counterpart of
+    `EventRepository.findPublicPage`: one native query (+ count query) filtering, ordering (ascending id) and paging in
+    MySQL, with a read-only `EXISTS` over `sale_products` ⋈ `inventory_pools` (`source_type = 'SALE_PRODUCT'`) for
+    stock — decision **D-26** applied to flash sales (no new decision). Products of a page in one query
+    (`SaleProductRepository.findByFlashSaleIdInOrderByFlashSaleIdAscIdAsc`), their pools in one. Measured with
+    Hibernate statistics: page of 2 flash sales → 3 statements (filtered 3), page of 10 of 20 flash sales with 30
+    products → 4 (filtered 4), detail → 3.
+  - **Components:** `PublicFlashSaleCatalogueService`, `PublicFlashSaleView`; `PublicFlashSaleController`,
+    `PublicFlashSaleResponse`; the two repository methods above. No migration, env var, dependency, error code or
+    security-rule change; `InventoryService` unchanged.
+  - **Tests:** unit `PublicFlashSaleCatalogueServiceTest` (7), `PublicFlashSaleControllerTest` (17: public, envelope
+    and exact field sets, every filter, unsupported values, page/size, 404, 401 for a malformed token, POST/PUT/DELETE
+    not public); MySQL `PublicFlashSaleCatalogueIT` (12, movable `Clock`, data through the real services, sold units
+    set on pools with SQL in the test DB because holds arrive in T031: visibility, identical 404s, availability from
+    pools, cancelled detail, every filter with totals, SQL = Java status for every flash sale, half-open microsecond
+    boundaries, unsupported status, TICKET_CATEGORY pool with the same id ignored, missing pool → 0, read-only, DB
+    pagination/order/empty pages, statement counts).
+  - **Verification:** `.\mvnw.cmd verify` (isolated copy of `backend/`, so the developer's running backend was not
+    recompiled/restarted) → BUILD SUCCESS; Surefire 796 tests, Failsafe 381 tests, 0 failures, errors or skipped.
+    OPTIONAL real-HTTP verification without tokens on `tixrush_test_db` (60/60 checks) with retained demo data (task
+    report).
 
 ### P4 — Core inventory and reservation correctness
 
@@ -2233,3 +2700,13 @@ Each needs acceptance criteria, verification and manual steps written when refin
 | 2026-12-20 | T018 COMPLETED: optional first-admin bootstrap from `ADMIN_BOOTSTRAP_EMAIL`/`ADMIN_BOOTSTRAP_PASSWORD` (no-op if an admin exists; partial/invalid/colliding settings fail startup), `PATCH /api/v1/admin/users/{id}/role` (CUSTOMER ↔ ORGANISER only; no self-change; other admins not changeable). Q-04 resolved. §5.2 row detailed. Policy decision: `ADMIN` is never assignable or removable through the API. No migration. |
 | 2026-12-20 | T019 COMPLETED: `GET /api/v1/admin/users` (database pagination/search/role filter, `PageResponse` introduced, §5.1 pagination convention), `POST /api/v1/admin/users/{id}/suspend|reactivate` (idempotent; no self-change; other admins not suspendable). Row lock added to role changes (T018) and status changes against lost updates. CLAUDE.md: manual-verification classification (ESSENTIAL/OPTIONAL/NOT APPLICABLE), Claude-performed verification, graphical tools preferred. No migration. |
 | 2026-12-21 | T020 COMPLETED: springdoc-openapi 3.3.0 (verified compatible with Spring Boot 4.2.x: official matrix, release notes, parent POM 4.2.0); Swagger UI and `/v3/api-docs` off by default, enabled only by the new local profile `api-docs`, which also permits only those GET paths; HTTP bearer JWT scheme. P2 (identity) complete. No env var, no migration, Spring Boot unchanged. |
+| 2026-12-21 | T021 COMPLETED: `V3__create_events_and_ticket_categories.sql`, `Event`/`EventStatus`/`TicketCategory`, `EventRepository`/`TicketCategoryRepository`; §4.1 rows refined. **Q-02 resolved: `LKR`** via `tixrush.currency` (D-10 updated; first component of `TixrushProperties`). `Event` references its organiser by id (D-03 kept, chosen with the user; `docs/architecture.md` §4 clarifies that database foreign keys to another module's table are allowed; same one-line convention added to CLAUDE.md). No env var, no dependency change. |
+| 2026-12-21 | T022 COMPLETED: organiser event draft API (`POST/GET /api/v1/organiser/events`, `GET/PUT /api/v1/organiser/events/{id}`), owner-scoped queries (404 for other organisers' events), row lock on edit, `Event.updateDraft` and the event-start-after-sale-start rule. **§5.1 refined:** `INVALID_SALE_CONFIGURATION` 422 → 400. Times validated by `ApiTimestamp` (ISO-8601 with offset). Two identity ITs moved off `/api/v1/organiser/events` as an endpoint-less probe. No migration, env var or dependency change; no decisions changed. |
+| 2026-12-21 | T023 COMPLETED: ticket-category create/update/delete under `/api/v1/organiser/events/{eventId}/ticket-categories`, event detail includes `ticketCategories`; category mutations lock the owned parent event (T022's `findByIdAndOrganiserIdForUpdate`); `Event.requireDraft`, `TicketCategory.update`. **§5.1:** new code `DUPLICATE_TICKET_CATEGORY_NAME` (409). New `shared.persistence.UniqueConstraintViolations`. Jackson `accept-float-as-int=false` (fractional numbers for integer fields → 400). No migration, env var or dependency change; no decisions changed. |
+| 2026-12-21 | T024 COMPLETED: `V4__create_flash_sales_and_sale_products.sql`, `FlashSale`/`FlashSaleStatus`/`SaleProduct`, `FlashSaleRepository`/`SaleProductRepository`; §4.1 rows refined. **Q-05 resolved** (organiser-owned, id only, D-03). Decision: sale-product names are not unique within a flash sale (SRS establishes no such rule). Sale-window and price rules shared in `CatalogRules`. Finding: `ascii_bin` pads spaces, so V4's status CHECK compares binary values (V3's `ck_events_status` gap recorded, unchanged). No env var or dependency change; no decisions changed. |
+| 2026-12-21 | T025 COMPLETED: organiser flash-sale draft API (`POST/GET /api/v1/organiser/flash-sales`, `GET/PUT/DELETE /api/v1/organiser/flash-sales/{id}`) and products (`POST/PUT/DELETE .../flash-sales/{flashSaleId}/products[/{productId}]`); detail includes `products`; owner-scoped 404s; flash-sale edits/deletion and product mutations lock the owned flash sale (T024's `findByIdAndOrganiserIdForUpdate`); `FlashSale.updateDraft`, `SaleProduct.update`, `SaleProductRepository.deleteByFlashSaleId`; shared `catalog.api.PriceInput`. Note added to T028. CLAUDE.md: new permanent rule "OPTIONAL verification data retention" (requested by the user). No migration, env var, dependency or error-code change; no decisions changed. |
+| 2026-12-21 | T026 COMPLETED: `V5__create_inventory_pools.sql` (polymorphic `(source_type, source_id)` without FK, `uk_inventory_pools_source`, CHECKs for non-negative counters, `available + held + sold = total`, binary-exact status/source type, positive source id, timestamps); `InventoryPool`/`InventorySourceType`/`InventoryPoolStatus`, `InventoryPoolRepository`, `InventoryService.createPool` (duplicate → `InventoryPoolAlreadyExistsException`, existing `409 INVALID_STATE_TRANSITION`); §4.1 row refined; note added to T027. D-12 implemented as written; no decision changed; no env var, dependency or error-code change. |
+| 2026-12-21 | T027 COMPLETED: `POST /api/v1/organiser/events/{id}/publish` and `/cancel`; `Event.publish`/`Event.cancel`; `EventLifecycleService` (event row lock, pools created/closed in the same transaction through `InventoryService`); new `InventoryService.closePools` + `InventoryPoolRepository.closeActivePools` (one conditional UPDATE, type-scoped, counters untouched, inconsistency → exception). **Q-07 resolved:** cancelling a published event with confirmed orders is allowed; pools CLOSED; no reservation/order changes, no refunds. §4.4 refined (published sales not editable in v1; DRAFT → CANCELLED allowed). Note added to T028. No migration, env var, dependency or error-code change. |
+| 2026-12-21 | T028 COMPLETED: `POST /api/v1/organiser/flash-sales/{id}/publish` and `/cancel`; `FlashSale.publish`/`cancel`; `FlashSaleLifecycleService` (flash-sale row lock; `SALE_PRODUCT` pools created/closed through `InventoryService` in the same transaction); publish-time schedule rule shared in `CatalogRules.requirePublishableSaleWindow` (events unchanged in behaviour). CLAUDE.md: new permanent "Migration safety" rule, prompted by a V4 checksum mismatch in `tixrush_db` (V4 had been edited during T024 after the developer's backend applied it there); with the user's explicit authorisation the two empty V4 tables were dropped and the V4 history row deleted in `tixrush_db`, so the current V4 and V5 were applied on the next start. No migration, env var, dependency or error-code change. |
+| 2026-12-22 | T029 COMPLETED: public `GET /api/v1/events` (filter by derived sale status, DB pagination, `serverTime`) and `GET /api/v1/events/{id}` (PUBLISHED or CANCELLED; drafts 404); `SaleStatus.derive`; availability from ACTIVE `TICKET_CATEGORY` pools via new `InventoryService.findPools` (missing pool → 0); no N+1 (3–4 statements per page, measured). **New decision D-26** (read-only cross-module SQL for catalogue read models). No migration, env var, dependency or error-code change. |
+| 2026-12-22 | T030 COMPLETED: public `GET /api/v1/flash-sales` (filter by derived sale status, DB pagination, `serverTime`) and `GET /api/v1/flash-sales/{id}` (PUBLISHED or CANCELLED; drafts 404), mirroring T029 with the shared `SaleStatus.derive`; availability from ACTIVE `SALE_PRODUCT` pools via `InventoryService.findPools` (missing pool → 0); `FlashSaleRepository.findPublicPage` applies D-26 to flash sales (no new decision); no N+1 (3–4 statements per page, measured). Phase P3 complete. No migration, env var, dependency or error-code change. |
