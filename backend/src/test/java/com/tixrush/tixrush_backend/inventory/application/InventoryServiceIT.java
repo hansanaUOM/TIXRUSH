@@ -160,6 +160,24 @@ class InventoryServiceIT {
         assertThat(pools()).isEqualTo(before);
     }
 
+    // --- findPools (T029) --------------------------------------------------------------------------------------------
+
+    @Test
+    void findPoolsReturnsOnlyPoolsOfTheRequestedSourceType() {
+        long category = inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 7L, 10))
+                .id();
+        inventoryService.createPool(new NewInventoryPool(InventorySourceType.SALE_PRODUCT, 7L, 999));
+        inventoryService.createPool(new NewInventoryPool(InventorySourceType.TICKET_CATEGORY, 8L, 20));
+
+        Map<Long, InventoryPoolDetails> pools = inventoryService.findPools(InventorySourceType.TICKET_CATEGORY,
+                List.of(7L, 9L));
+
+        assertThat(pools).containsOnlyKeys(7L);
+        assertThat(pools.get(7L).id()).isEqualTo(category);
+        assertThat(pools.get(7L).sourceType()).isEqualTo(InventorySourceType.TICKET_CATEGORY);
+        assertThat(pools.get(7L).availableQuantity()).isEqualTo(10);
+    }
+
     // --- closePools (T027) -------------------------------------------------------------------------------------------
 
     @Test

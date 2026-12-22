@@ -2,6 +2,7 @@ package com.tixrush.tixrush_backend.inventory.infrastructure;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -25,6 +26,12 @@ public interface InventoryPoolRepository extends JpaRepository<InventoryPool, Lo
 
     /** The pool of one catalogue item, if provisioned; served by {@value #SOURCE_UNIQUE_CONSTRAINT}. */
     Optional<InventoryPool> findBySourceTypeAndSourceId(InventorySourceType sourceType, long sourceId);
+
+    /**
+     * The pools of several items of one source type in a single query (T029: availability of a page of categories),
+     * served by {@value #SOURCE_UNIQUE_CONSTRAINT}. Items without a pool are simply absent.
+     */
+    List<InventoryPool> findBySourceTypeAndSourceIdIn(InventorySourceType sourceType, Collection<Long> sourceIds);
 
     /**
      * ACTIVE → CLOSED for the pools of the given items of <b>one</b> source type (T027), as a single conditional

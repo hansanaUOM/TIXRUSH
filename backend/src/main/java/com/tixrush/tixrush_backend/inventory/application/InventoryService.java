@@ -4,7 +4,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 import org.slf4j.Logger;
@@ -73,6 +75,30 @@ public class InventoryService {
         log.info("Inventory pool id={} created for {} id={} with total quantity {}", pool.getId(),
                 pool.getSourceType(), pool.getSourceId(), pool.getTotalQuantity());
         return InventoryPoolDetails.from(pool);
+    }
+
+    /**
+     * Read-only: the pools of the given items of one source type, by source id, in one query (T029 public catalogue
+     * availability; T030 will use it with {@code SALE_PRODUCT}). Restricted to {@code sourceType}, so a pool of the
+     * other source type with the same numeric id is never returned. Items without a pool are absent from the map; the
+     * caller decides how to treat that (it is an inconsistency for a published item). Joins the caller's transaction.
+     *
+     * @param sourceType the kind of the items; not {@code null}
+     * @param sourceIds  the items' ids; empty → empty map without a query
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, InventoryPoolDetails> findPools(InventorySourceType sourceType, Collection<Long> sourceIds) {
+        if (sourceType == null || sourceIds == null) {
+            throw new IllegalArgumentException("sourceType and sourceIds must not be null");
+        }
+        if (sourceIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, InventoryPoolDetails> pools = new HashMap<>();
+        for (InventoryPool pool : poolRepository.findBySourceTypeAndSourceIdIn(sourceType, Set.copyOf(sourceIds))) {
+            pools.put(pool.getSourceId(), InventoryPoolDetails.from(pool));
+        }
+        return Map.copyOf(pools);
     }
 
     /**

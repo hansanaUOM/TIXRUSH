@@ -1,5 +1,6 @@
 package com.tixrush.tixrush_backend.catalog.infrastructure;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -39,4 +40,10 @@ public interface SaleProductRepository extends JpaRepository<SaleProduct, Long> 
     @Modifying(flushAutomatically = true)
     @Query("DELETE FROM SaleProduct p WHERE p.flashSale.id = :flashSaleId")
     int deleteByFlashSaleId(@Param("flashSaleId") long flashSaleId);
+
+    /**
+     * All products of several flash sales in one query, grouped by flash sale and oldest first within each (T030 public
+     * catalogue: one query per page, never one per flash sale); served by {@code idx_sale_products_flash_sale_id}.
+     */
+    List<SaleProduct> findByFlashSaleIdInOrderByFlashSaleIdAscIdAsc(Collection<Long> flashSaleIds);
 }

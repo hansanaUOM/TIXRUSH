@@ -1,5 +1,6 @@
 package com.tixrush.tixrush_backend.catalog.infrastructure;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -32,4 +33,10 @@ public interface TicketCategoryRepository extends JpaRepository<TicketCategory, 
      * event itself is the caller's first.
      */
     Optional<TicketCategory> findByIdAndEventId(long id, long eventId);
+
+    /**
+     * The categories of several events in <b>one</b> query (T029 public catalogue: all categories of a page of events,
+     * never one query per event), ordered by event and then by category id.
+     */
+    List<TicketCategory> findByEventIdInOrderByEventIdAscIdAsc(Collection<Long> eventIds);
 }

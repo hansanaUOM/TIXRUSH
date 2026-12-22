@@ -1,7 +1,7 @@
 # TixRush — Backend Architecture
 
 > Describes the architecture **as implemented**, and marks clearly what later tasks will add. Decisions referenced as
-> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-21 (T028).
+> D-xx are in [`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) §3. Last updated: 2026-12-22 (T030).
 
 ## 1. Style: modular monolith
 
@@ -16,7 +16,7 @@ distributed-consistency problem and add network failures and deployment overhead
 Possible future extraction candidates are `admission`, `notification` and payment integration, but only with a
 concrete reason (SRS §6.4–6.5).
 
-### Current implementation state (T028)
+### Current implementation state (T030)
 
 | Exists now | Added by later tasks |
 |---|---|
@@ -24,9 +24,9 @@ concrete reason (SRS §6.4–6.5).
 | Shared kernel: UTC `Clock` bean, `tixrush.*` properties root with the platform currency (`tixrush.currency`, LKR; T021), datasource password startup check, error model (`ErrorCode`, business exceptions, global ProblemDetail handler), correlation-ID filter and log correlation, security baseline (stateless chain, CORS, 401/403 ProblemDetails, password encoder; T014), JWT signing/verification and bearer-token authentication (T016), `role` → `ROLE_*` mapping, URL role rules and the `CurrentUser` helper (T017) | Outbox (T043) |
 | Flyway: comment-only baseline (`V1`), the `users` table (`V2`, T013), `events` and `ticket_categories` (`V3`, T021), `flash_sales` and `sale_products` (`V4`, T024), `inventory_pools` (`V5`, T026) | Later module tables (reservations T034, ...) |
 | `identity`: `domain` (`User`, `Role`, `UserStatus`, `EmailAddress` + JPA converter; T013), `infrastructure` (`UserRepository`, `UserConstraintViolations`), `application` (`UserRegistrationService` T015; `LoginService`, `AccessTokenIssuer` T016; `UserProfileService` T017; `AdminBootstrapService`, `UserRoleService` T018; `UserManagementService` T019), `api` (`POST /api/v1/auth/register` T015, `POST /api/v1/auth/login` T016, `GET /api/v1/users/me` T017, `PATCH /api/v1/admin/users/{id}/role` and the startup `AdminBootstrapRunner` T018, `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/suspend` and `/reactivate` T019) | — (identity's v1 scope is complete) |
-| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025, `EventLifecycleService` T027, `FlashSaleLifecycleService` T028), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025, event publish/cancel T027, flash-sale publish/cancel T028). See §8 | Public browsing (T029/T030) |
+| `catalog`: `domain` (`Event`, `EventStatus`, `TicketCategory`; T021; `FlashSale`, `FlashSaleStatus`, `SaleProduct`; T024), `infrastructure` (`EventRepository`, `TicketCategoryRepository`; T021; `FlashSaleRepository`, `SaleProductRepository`; T024), `application` (`OrganiserEventService` T022, `OrganiserTicketCategoryService` T023, `OrganiserFlashSaleService`, `OrganiserSaleProductService` T025, `EventLifecycleService` T027, `FlashSaleLifecycleService` T028, `PublicEventCatalogueService` T029, `PublicFlashSaleCatalogueService` T030), `api` (organiser event draft API `/api/v1/organiser/events` T022, ticket categories `/api/v1/organiser/events/{eventId}/ticket-categories` T023, flash-sale draft API `/api/v1/organiser/flash-sales` with nested `/products` T025, event publish/cancel T027, flash-sale publish/cancel T028, public event catalogue `/api/v1/events` T029, public flash-sale catalogue `/api/v1/flash-sales` T030). See §8 | — (catalog's v1 scope is complete) |
 | `inventory`: `domain` (`InventoryPool`, `InventorySourceType`, `InventoryPoolStatus`), `infrastructure` (`InventoryPoolRepository`), `application` (`InventoryService.createPool` T026, `InventoryService.closePools` T027, `NewInventoryPool`, `InventoryPoolDetails`, `InventoryPoolAlreadyExistsException`); internal only, no endpoint; called by event (T027) and flash-sale (T028) publish/cancel. See §10 | hold/release/confirm (T031) |
-| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025), event publish/cancel (T027), flash-sale publish/cancel (T028) | The public catalogue (T029/T030), reservations and the remaining `/api/v1` endpoints |
+| Actuator `health` and `info` endpoints; registration (T015), login (T016), `/users/me` (T017), admin role change (T018), admin user listing/suspension/reactivation (T019); organiser events (T022), ticket categories (T023), flash sales and products (T025), event publish/cancel (T027), flash-sale publish/cancel (T028), public event catalogue (T029), public flash-sale catalogue (T030) | Reservations and the remaining `/api/v1` endpoints |
 
 `identity`, `catalog` and `inventory` have code; all other modules are still package skeletons.
 
@@ -126,7 +126,7 @@ flowchart TD
 
 All modules also depend on `shared` (not drawn). Dotted arrows are lighter couplings: recording an audit entry, and
 consuming events through the shared outbox instead of calling the publishing module. `inventory` is a leaf: it depends
-only on `shared`. Changes to these directions must keep the graph acyclic and be recorded in the plan's decision log.
+only on `shared`. Changes to these directions must keep the graph acyclic and be recorded in the plan's decision log. One documented exception for reads (D-26, T029): a catalogue read model may read another module's table with read-only SQL when a filter must run in the database (§8.7, §8.8).
 
 **Enforcement today:** code review against these rules (D-03). An automated check (Spring Modulith or ArchUnit) is an
 optional later improvement (plan §2, "Could").
@@ -821,6 +821,77 @@ The flash-sale mirror of §8.5, with the same structure and guarantees:
 Tests: `FlashSaleLifecycleTest`, `FlashSaleLifecycleServiceTest`, `OrganiserFlashSaleLifecycleControllerTest`, and
 against MySQL `FlashSaleLifecycleApiIT` (incl. the publish and cancel rollback cases) and
 `FlashSaleLifecycleConcurrencyIT`.
+
+### 8.7 Public event catalogue (T029)
+
+`catalog.api.PublicEventController` → `catalog.application.PublicEventCatalogueService`. `GET` on `/api/v1/events` and
+`/api/v1/events/{id}` is public (`SecurityConfiguration.PUBLIC_CATALOGUE_GET_PATHS`, since T014): no token is needed,
+an invalid token is still `401`, and other methods are not public. Read-only.
+
+| Endpoint | Result |
+|---|---|
+| `GET /api/v1/events?page&size&status` | `{content, page, size, totalElements, totalPages, serverTime}`: PUBLISHED events, ascending id, optionally filtered by derived `saleStatus` (`UPCOMING`/`ON_SALE`/`SOLD_OUT`/`ENDED`; anything else `400 VALIDATION_FAILED`) |
+| `GET /api/v1/events/{id}` | the event plus `serverTime`; PUBLISHED or CANCELLED; DRAFT or missing → identical `404` |
+
+Each event: `id, title, description, venue, eventStartsAt, saleStartsAt, saleEndsAt`, the persisted lifecycle `status`
+(PUBLISHED/CANCELLED) and the derived `saleStatus`, and `ticketCategories[{id, name, price, perUserLimit,
+availableQuantity}]`. No organiser or record-keeping fields. `serverTime` is the injected `Clock`'s UTC time at which
+every `saleStatus` in the response was derived, so a client can compute countdown offsets without trusting its own
+clock.
+
+**Derived sale status** (`catalog.domain.SaleStatus.derive`, never stored): CANCELLED if the event is cancelled;
+`now < saleStartsAt` → UPCOMING; `now >= saleEndsAt` → ENDED (even if sold out); otherwise SOLD_OUT if no category
+has stock, else ON_SALE. The window is half-open `[saleStartsAt, saleEndsAt)` at microsecond precision.
+
+**Availability** comes only from inventory: `availableQuantity` is the `available_quantity` of the category's ACTIVE
+`TICKET_CATEGORY` pool, read through `InventoryService.findPools` (one query, restricted to the source type). A
+CLOSED pool (cancelled event) shows 0, so a cancelled event never looks purchasable. A missing pool for a published
+category is an inconsistency: it shows 0 (fail closed; the configured sellable quantity is never used instead) and is
+logged as a warning. The list filter uses the same rule.
+
+**Queries — a fixed number, no N+1:**
+
+1. `EventRepository.findPublicPage(saleStatus, now, page)`: one native query that filters (status PUBLISHED and the
+   derived-status rule in SQL), orders by id and pages in MySQL, plus its count query. The stock part is an `EXISTS`
+   over `ticket_categories` ⋈ `inventory_pools` (`source_type = 'TICKET_CATEGORY'`, `status = 'ACTIVE'`,
+   `available_quantity > 0`). This is the one place catalog reads an inventory table directly, read-only, under
+   decision D-26; `PublicEventCatalogueIT` checks that the SQL and Java rules agree for every status.
+2. `TicketCategoryRepository.findByEventIdInOrderByEventIdAscIdAsc(pageEventIds)`: all categories of the page.
+3. `InventoryService.findPools(TICKET_CATEGORY, categoryIds)`: all their pools.
+
+The response is assembled in memory from that bounded data; no lazy association is touched. Measured with Hibernate
+statistics: 4 statements for a page of 10 events with 30 categories (3 when Spring Data skips the count for a short
+first page), 3 for a detail.
+
+Tests: `SaleStatusTest`, `PublicEventCatalogueServiceTest`, `PublicEventControllerTest`, and against MySQL
+`PublicEventCatalogueIT` (movable test `Clock`, statement counts).
+
+### 8.8 Public flash-sale catalogue (T030)
+
+`catalog.api.PublicFlashSaleController` → `catalog.application.PublicFlashSaleCatalogueService`: §8.7 applied to flash
+sales and their products, with the same public-GET security, visibility, filter values, validation, envelope and
+`serverTime`.
+
+| Endpoint | Result |
+|---|---|
+| `GET /api/v1/flash-sales?page&size&status` | `{content, page, size, totalElements, totalPages, serverTime}`: PUBLISHED flash sales, ascending id, optionally filtered by derived `saleStatus` |
+| `GET /api/v1/flash-sales/{id}` | the flash sale plus `serverTime`; PUBLISHED or CANCELLED; DRAFT or missing → identical `404` "Flash sale not found." |
+
+Each flash sale: `id, title, description, saleStartsAt, saleEndsAt, status, saleStatus` and `products[{id, name,
+description, price, perUserLimit, availableQuantity}]`. No organiser, sellable-quantity or record-keeping fields.
+
+**One set of rules.** The derived status is the shared `SaleStatus.derive` (no flash-sale copy); availability is the
+product's ACTIVE `SALE_PRODUCT` pool via `InventoryService.findPools(SALE_PRODUCT, ...)` (CLOSED → 0, missing → 0 plus
+a warning). Because the lookup is scoped by source type, a `TICKET_CATEGORY` pool with the same numeric id is never
+used (tested in `PublicFlashSaleCatalogueIT` and verified over HTTP).
+
+**Queries** mirror §8.7: `FlashSaleRepository.findPublicPage` (one native query + count; the stock `EXISTS` joins
+`sale_products` to `inventory_pools` with `source_type = 'SALE_PRODUCT'`, under D-26), then
+`SaleProductRepository.findByFlashSaleIdInOrderByFlashSaleIdAscIdAsc` and one `findPools` call. Measured: 4 statements
+for a page of 10 flash sales with 30 products (3 for a short first page), 3 for a detail.
+
+Tests: `PublicFlashSaleCatalogueServiceTest`, `PublicFlashSaleControllerTest`, and against MySQL
+`PublicFlashSaleCatalogueIT` (movable test `Clock`, SQL = Java status for every flash sale, statement counts).
 
 ## 9. HTTP request flow
 
